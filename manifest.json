@@ -1,7 +1,7 @@
 {
   "name": "모바일 ERP",
   "short_name": "모바일ERP",
-  "description": "매출·매입 전표, 거래처 미수/미지급, 재고, 부가세를 관리하는 모바일 ERP",
+  "description": "입출고, 생산실적, 주문·출하, 창고 위치별 재고를 관리하는 물류 ERP",
   "lang": "ko",
   "start_url": "./index.html",
   "scope": "./",
