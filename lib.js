@@ -3,7 +3,8 @@
 
 // ================= 코드 해석 =================
 const normCode = s => String(s ?? '').trim().toUpperCase();
-const trimGtin = s => /^\d{8,14}$/.test(s) ? s.replace(/^0+/, '') : s;
+// 상품코드는 앞의 0 개수만 다를 수 있다(UPC·EAN·GTIN-14). 8자리까지만 줄여, 0으로 시작하는 다른 번호를 짧은 코드로 잘못 알아보지 않게 한다
+const trimGtin = s => /^\d{8,14}$/.test(s) ? s.padStart(14, '0').replace(/^0{1,6}/, '') : s;
 function gtinOk(g) { // 상품코드 검증숫자 확인 (GS1으로 잘못 읽는 것을 막는다)
   const d = g.padStart(14, '0'); let s = 0;
   for (let i = 0; i < 13; i++) s += +d[i] * (i % 2 ? 1 : 3);
@@ -120,7 +121,7 @@ async function readXlsx(buf) {
       const ref = (cell.getAttribute('r') || '').match(/^[A-Z]+/);
       c = ref ? [...ref[0]].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1 : c + 1;
       const t = cell.getAttribute('t'), val = all(cell, 'v')[0]?.textContent ?? '';
-      out[c] = t === 's' ? strs[+val] ?? '' : t === 'inlineStr' ? txt(cell) : val;
+      out[c] = t === 's' ? strs[+val] ?? '' : t === 'inlineStr' ? txt(cell) : (!t || t === 'n') && /\de/i.test(val) ? String(+val) : val; // 긴 바코드가 8.8E+12처럼 저장된 경우
     }
     return Array.from(out, x => String(x ?? '').trim());
   });

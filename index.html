@@ -7,6 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; connect-src 'self' blob: https://cdn.jsdelivr.net/npm/ https://fastly.jsdelivr.net/npm/ https://storage.googleapis.com/mediapipe-models/; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; manifest-src 'self'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
 <title>ERP 현장입력</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
@@ -39,7 +40,6 @@
     <div class="cam-row" id="cam-manual"><input id="cam-code" placeholder="코드 직접 입력 / 스캐너" autocomplete="off" autocapitalize="off"><button id="cam-ok">확인</button></div>
     <div class="cam-row links"><button id="cam-search">🔎 품목 검색</button><button id="cam-file">🖼 사진 파일</button><button id="cam-plus"></button></div>
   </div>
-  <input type="file" id="cam-fin" accept="image/*" hidden>
 </div>
 <div id="layers"></div>
 <div id="lock" hidden></div>

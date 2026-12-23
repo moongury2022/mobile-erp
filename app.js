@@ -1,6 +1,7 @@
 'use strict';
 /* ERP 현장입력: 현장에서 바코드·사진으로 모으고, ERP 화면의 열 순서대로 내보낸다.
-   재고·원장은 ERP가 관리한다. 이 앱은 '아직 ERP에 넣지 않은 자료'만 다룬다. */
+   재고·원장은 ERP가 관리한다. 이 앱은 '아직 ERP에 넣지 않은 자료'만 다룬다.
+   앱 파일을 고친 뒤에는 release.ps1을 실행해야 휴대폰이 새 버전을 받는다(sw.js 참고). */
 
 // ================= 업무 정의 =================
 const HF = { date: '일자', wo: '작업지시번호', wc: '워크센터', proc: '공정', worker: '작업자', partner: '거래처', wh: '창고', loc: '위치', toWh: '도착 창고', toLoc: '도착 위치', ref: '참조번호 (수주·P/O 등)' };
@@ -50,7 +51,8 @@ const newDid = () => [...crypto.getRandomValues(new Uint8Array(5))].map(x => '23
 // codes: 목록 이름의 ERP 번호, tmp: 현장에서 처음 적어 아직 ERP 이름과 맞는지 확인하지 않은 값, seq: 날짜별 일련번호
 const blank = () => ({ did: newDid(), device: '', group: '', items: [], lists: { wh: [], loc: [], partner: [], wc: [], proc: [], worker: [] }, codes: {}, tmp: {}, seq: {}, recs: [], batches: [], maps: {}, screens: {}, head: {}, last: 'prod', opt: { plus: false }, relay: null });
 let S;
-const hydrate = d => { const b = blank(); return { ...b, ...d, lists: { ...b.lists, ...d.lists }, opt: { ...b.opt, ...d.opt } }; };
+const SAMPLE = 'RM-001,RM-002,FG-100,PK-001,FG-200'; // 표시가 없던 때 넣은 샘플도 샘플로 알아본다
+const hydrate = d => { const b = blank(); return { demo: (d.items || []).map(i => i.code).join() === SAMPLE, ...b, ...d, lists: { ...b.lists, ...d.lists }, opt: { ...b.opt, ...d.opt } }; };
 function loadState() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d) return hydrate(d); } catch (e) {}
   const n = blank();
@@ -67,8 +69,18 @@ const locked = () => Lock.on() && !Lock.key; // 잠긴 동안에는 자료가 �
 S = Lock.on() ? blank() : loadState();
 let writing = Promise.resolve(); // 암호화 저장은 순서대로 하나씩
 const noSpace = () => { alert('저장 공간이 부족합니다. ERP 전송이 끝난 자료를 정리해 주세요.'); return false; };
+const nearFull = () => (localStorage.getItem(Lock.on() ? KEYE : KEY) || '').length > 3.5e6; // 브라우저 한도는 약 500만 자
+// 두 창에서 함께 열면 나중에 저장한 창이 다른 창의 자료를 덮어쓴다. 마지막에 연 창 하나만 쓰고 나머지는 멈춘다
+let dead = false;
+const onlyWindow = () => navigator.locks && new Promise(ok => { let mine = false; navigator.locks.request('mcap', { steal: true }, () => { mine = true; ok(); return new Promise(() => {}); }).catch(() => mine ? stopWindow() : ok()); });
+async function stopWindow() {
+  dead = true; while (layers.length) dropLayer(topLayer());
+  const el = $('#lock'); el.hidden = false; el.innerHTML = '<div><h2>다른 창에서 열었습니다</h2><p class="note">두 창에서 함께 쓰면 자료가 지워질 수 있어 이 창은 멈췄습니다.</p><button class="btn primary" style="width:100%;margin-top:18px">여기서 다시 열기</button></div>';
+  $('button', el).onclick = () => location.reload();
+  await writing; Lock.key = null; S = blank(); REFS = []; $('#view').innerHTML = '';
+}
 function save() {
-  if (locked()) return false;
+  if (dead || locked()) return false;
   const j = JSON.stringify(S);
   if (Lock.on()) { writing = writing.then(() => Lock.write(j)).catch(noSpace); return true; }
   try { localStorage.setItem(KEY, j); return true; } catch (e) { return noSpace(); }
@@ -132,7 +144,7 @@ function headOf(task) {
   const h = S.head[task]; if (!h) return { date: today() };
   return h._set === today() ? h : { ...h, date: today() }; // 날짜는 하루가 지나면 오늘로 돌아간다
 }
-const cleanHead = (task, h) => Object.fromEntries(TASKS[task].head.map(k => [k, h[k] || '']));
+const cleanHead = (task, h) => Object.fromEntries(TASKS[task].head.map(k => [k, h[k] || (k === 'date' ? today() : '')]));
 const headText = (h, task) => TASKS[task].head.map(k => k === 'date' ? (h.date || '').slice(5).replace('-', '/') : h[k]).filter(Boolean).join(' · ');
 function remember(h) { for (const [k, l] of Object.entries(HLIST)) if (h[k] && !S.lists[l].includes(h[k])) { S.lists[l].push(h[k]); (S.tmp[l] = S.tmp[l] || []).push(h[k]); } }
 const headInput = (task, k, v) => {
@@ -145,14 +157,16 @@ function bindHeadScan(b) { $$('[data-hscan]', b).forEach(x => x.onclick = async 
 const readHead = b => Object.fromEntries($$('[data-h]', b).map(i => [i.dataset.h, i.value.trim()]));
 function headSheet(task, next) {
   openSheet(`${TASKS[task].l} 작업 조건`, (b, sh) => {
-    const h = headOf(task);
-    b.innerHTML = `<p class="note" style="margin:0 2px 12px">한 번 정하면 다음 스캔부터 계속 적용됩니다. 모르는 칸은 비워 두고 나중에 채워도 됩니다.</p>${TASKS[task].head.map(k => headInput(task, k, h[k])).join('')}${dataLists()}
+    const h = headOf(task), old = S.head[task] && S.head[task]._set !== today() ? S.head[task]._set : '';
+    b.innerHTML = `${old ? `<div class="warnbox">${esc(old.slice(5).replace('-', '/'))}에 정한 조건입니다. 오늘도 맞는지 확인해 주세요. 일자는 오늘로 바꿨으니 야간작업이면 고쳐 주세요.</div>` : '<p class="note" style="margin:0 2px 12px">한 번 정하면 오늘은 계속 적용됩니다. 모르는 칸은 비워 두고 나중에 채워도 됩니다.</p>'}${TASKS[task].head.map(k => headInput(task, k, h[k])).join('')}${dataLists()}
       <div class="btns"><button class="btn primary" id="h-ok">${next ? '저장하고 스캔 시작' : '저장'}</button></div>`;
     bindHeadScan(b);
-    $('#h-ok', b).onclick = () => { const n = readHead(b); remember(n); S.head[task] = { ...n, _set: today() }; save(); sh.close(); render(); camHeadText(); if (next) next(); };
+    $('#h-ok', b).onclick = () => { const n = cleanHead(task, readHead(b)); remember(n); S.head[task] = { ...n, _set: today() }; save(); sh.close(); render(); camHeadText(); if (next) next(); };
   });
 }
-function startTask(task) { S.last = task; save(); if (!S.head[task]) headSheet(task, () => collect(task)); else collect(task); }
+// 조건이 없거나 지난 날 정한 것이면 먼저 확인받는다. 어제의 거래처·작업지시번호가 오늘 자료에 그대로 들어가지 않게 한다
+const headReady = task => S.head[task]?._set === today();
+function startTask(task) { S.last = task; save(); if (headReady(task)) collect(task); else headSheet(task, () => collect(task)); }
 
 // ================= 카메라 =================
 // 외부 라이브러리는 미리 확인해 둔 SHA-256과 같을 때만 실행한다
@@ -165,10 +179,11 @@ const LIB = {
 };
 const libErr = m => e => { throw /원본과/.test(e.message) ? e : new Error(m); };
 const loadScript = async lib => { const src = await verifiedUrl(...lib, JST); await new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.append(s); }); };
-let detP = null, embP = null;
+let detP = null, embP = null, noNative = false;
+const otherDetector = () => { noNative = true; detP = null; return detector(); }; // 내장 인식기가 있다고만 하고 실제로는 안 되는 휴대폰이 있다
 function detector() {
   return detP || (detP = (async () => {
-    try { if ('BarcodeDetector' in window) { const f = (await BarcodeDetector.getSupportedFormats()).filter(x => x !== 'unknown'); if (f.length) return new BarcodeDetector({ formats: f }); } } catch (e) {}
+    try { if (!noNative && 'BarcodeDetector' in window) { const f = (await BarcodeDetector.getSupportedFormats()).filter(x => x !== 'unknown'); if (f.length) return new BarcodeDetector({ formats: f }); } } catch (e) {}
     const [wasmBinary] = await Promise.all([verified(...LIB.barW), window.BarcodeDetectionAPI || loadScript(LIB.bar)]); BarcodeDetectionAPI.prepareZXingModule({ overrides: { wasmBinary } });
     return new BarcodeDetectionAPI.BarcodeDetector({ formats: ['code_128', 'code_39', 'code_93', 'codabar', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'qr_code', 'data_matrix', 'pdf417', 'aztec'] });
   })().catch(e => { detP = null; return libErr('인식 기능을 내려받지 못했습니다. 인터넷 연결을 확인하세요')(e); }));
@@ -216,11 +231,12 @@ async function startCam() {
     $('#cam-zoom').onclick = () => { Cam.zoom = Cam.zoom === 1 ? 2 : 1; $('#cam-zoom').textContent = Cam.zoom + '×'; tr.applyConstraints({ advanced: [{ zoom: Cam.zoom }] }).catch(() => {}); };
     camPaint();
   } catch (e) { if (run === Cam.run) camMsg('카메라를 쓸 수 없습니다. 권한을 허용하거나, 아래에서 코드 입력·사진 파일을 이용하세요'); return; }
-  let det; try { det = await detector(); } catch (e) { return camMsg(e.message); }
+  let det, bad = 0; try { det = await detector(); } catch (e) { return camMsg(e.message); }
   while (run === Cam.run && Cam.stream) {
     const c = camTop(), v = $('#cam-v');
     if (c && topLayer() === c.layer && c.mode === 'bar' && v.readyState >= 2) {
-      try { const r = await det.detect(v); if (camTop() === c && topLayer() === c.layer) camSeen(r.map(x => x.rawValue).filter(x => x && (!c.accept || c.accept(x))), c); } catch (e) {}
+      try { const r = await det.detect(v); bad = 0; if (camTop() === c && topLayer() === c.layer) camSeen(r.map(x => x.rawValue).filter(x => x && (!c.accept || c.accept(x))), c); }
+      catch (e) { if (!noNative && ++bad > 8) try { det = await otherDetector(); } catch (x) { return camMsg(x.message); } }
     }
     for (const x of Cam.cfgs) if (topLayer() !== x.layer) x.recent.forEach((t, k) => x.recent.set(k, Date.now())); // 입력창이 떠 있는 동안엔 같은 코드로 다시 뜨지 않게
     await sleep(110);
@@ -258,7 +274,8 @@ function shotFromVideo() {
   const s = Math.min(fr.width / k, w, h), cx = w / 2 + (fr.left + fr.width / 2 - vr.left - vr.width / 2) / k, cy = h / 2 + (fr.top + fr.height / 2 - vr.top - vr.height / 2) / k;
   return shotFrom(v, w, h, { s, x: Math.max(0, Math.min(w - s, cx - s / 2)), y: Math.max(0, Math.min(h - s, cy - s / 2)) });
 }
-async function shotFromFile(file) { const b = await createImageBitmap(file, { imageOrientation: 'from-image' }), s = Math.min(b.width, b.height); return { ...await shotFrom(b, b.width, b.height, { s, x: (b.width - s) / 2, y: (b.height - s) / 2 }), bmp: b }; }
+// 원본 사진은 한 장에 수십 MB라 쓰고 바로 비운다. 여러 장을 고르면 메모리가 모자라 앱이 꺼질 수 있다
+async function shotFromFile(file, keep) { const b = await createImageBitmap(file, { imageOrientation: 'from-image' }), s = Math.min(b.width, b.height), r = await shotFrom(b, b.width, b.height, { s, x: (b.width - s) / 2, y: (b.height - s) / 2 }); if (keep) r.bmp = b; else b.close(); return r; }
 const askFile = (accept, multiple, capture) => new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = !!multiple; if (capture) i.setAttribute('capture', 'environment'); i.onchange = () => res([...i.files]); i.oncancel = () => res([]); i.click(); });
 
 $('#cam-mode').onclick = e => { const b = e.target.closest('button'); if (b) { camTop().mode = b.dataset.k; camPaint(); if (b.dataset.k === 'photo') embedder().catch(e => camMsg(e.message)); } };
@@ -272,19 +289,23 @@ $('#cam-file').onclick = async () => {
   try { await camFile(c, file); } catch (e) { toast('사진을 읽지 못했습니다: ' + e.message); }
 };
 async function camFile(c, file) {
-  const s = await shotFromFile(file);
+  const s = await shotFromFile(file, c.mode !== 'photo');
   if (c.mode === 'photo') return c.onPhoto(s);
-  const r = (await (await detector()).detect(s.bmp)).map(x => x.rawValue).filter(Boolean);
+  const find = async d => (await d.detect(s.bmp)).map(x => x.rawValue).filter(Boolean);
+  let r; try { r = await find(await detector()); } catch (e) { if (noNative) throw e; r = await find(await otherDetector()); } finally { s.bmp.close(); }
   if (!r.length) { beep(false); return toast('사진에서 바코드를 찾지 못했습니다'); }
   camFire(r, c);
 }
 // PDA·블루투스 스캐너: 글자를 빠르게 치고 Enter를 보내는 방식
 let kb = '', kbT = 0;
 document.addEventListener('keydown', e => {
-  if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || e.ctrlKey || e.altKey || e.metaKey || locked()) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || e.ctrlKey || e.altKey || e.metaKey || dead || locked()) return;
   const now = Date.now(); if (now - kbT > 120) kb = ''; kbT = now;
-  if (e.key === 'Enter') { const c = camTop(); if (kb.length >= 3) { e.preventDefault(); if (c && topLayer() === c.layer) c.onCode(kb, []); else if (!layers.length) onScan(S.last, kb, []); } kb = ''; }
-  else if (e.key.length === 1) kb += e.key;
+  if (e.key === 'Enter') {
+    const c = camTop(), code = kb; kb = ''; if (code.length < 3) return; e.preventDefault();
+    if (c && topLayer() === c.layer) c.onCode(code, []); else if (!layers.length) onScan(S.last, code, []);
+    else { beep(false); toast('방금 스캔은 들어가지 않았습니다. 열린 창을 먼저 저장하거나 닫으세요', 3500); }
+  } else if (e.key.length === 1) { if (e.key === ' ' && kb) e.preventDefault(); kb += e.key; } // 코드 속 빈칸이 방금 누른 단추를 다시 누르지 않게
 });
 
 // ================= 사진 인식 =================
@@ -331,32 +352,36 @@ const seqNo = (kind, prefix, w) => { const d = today().slice(2).replace(/-/g, ''
 const nextNo = () => seqNo('r', '', 3), nextBatchNo = () => seqNo('b', 'B', 2);
 const shortNo = n => String(n || '').replace(/^[2-9A-Z]{5}-/, '');
 function onScan(task, code, extra) {
+  if (!headReady(task)) return headSheet(task, () => onScan(task, code, extra));
   const r = resolveCode(S.items, code);
   if (!r.item) { beep(false); return unknownSheet(task, code, r); }
   beep();
-  if (S.opt.plus && !TASKS[task].bad) return plusOne(task, r, code);
+  if (S.opt.plus && !TASKS[task].bad && (r.gs1 || !r.qty)) return plusOne(task, r, code); // 라벨에서 짐작한 수량은 사람이 보고 저장한다
   entrySheet({ task, itemId: r.item.id, qty: r.qty || '', lot: r.lot, raw: code, via: 'bar', extra });
 }
 function plusOne(task, r, code) {
   const h = cleanHead(task, headOf(task)), k = JSON.stringify(h);
-  let rec = S.recs.find(x => x.status === 'new' && x.task === task && x.itemId === r.item.id && (x.lot || '') === (r.lot || '') && JSON.stringify(x.h) === k);
+  let rec = S.recs.find(x => x.status === 'new' && x.task === task && x.itemId === r.item.id && (x.lot || '') === (r.lot || '') && JSON.stringify(x.h) === k); const old = rec && { ...rec };
   if (rec) { rec.qty = num(rec.qty + (r.qty || 1)); rec.ts = Date.now(); }
   else S.recs.push(rec = { id: uid(), no: nextNo(), ts: Date.now(), task, itemId: r.item.id, raw: code, qty: r.qty || 1, bad: 0, lot: r.lot || '', memo: '', h, via: 'bar', status: 'new', photo: false });
-  save(); camMsg(`${r.item.name}  +${r.qty || 1}  →  ${qf(rec.qty)}${r.item.unit || ''}`); toast(`✔ ${r.item.name} ${qf(rec.qty)}${r.item.unit || ''}`);
+  if (!save()) { if (old) Object.assign(rec, old); else S.recs.pop(); return; }
+  camMsg(`${r.item.name}  +${r.qty || 1}  →  ${qf(rec.qty)}${r.item.unit || ''}`); toast(`✔ ${r.item.name} ${qf(rec.qty)}${r.item.unit || ''}`); if (!camTop()) render();
 }
+// 품목·LOT·수량이 함께 든 코드에서 품목을 뜻하는 부분은 사람이 고른다. 잘못 연결하면 다른 라벨까지 그 품목으로 읽는다
+const codeParts = (code, r) => r.tokens.length > 1 ? [...new Set([...r.tokens.filter(x => x.length > 2), code])] : [];
+const partChips = (parts, code, key) => `<p class="lbl">이 코드에서 <b>품목</b>을 뜻하는 부분을 고르세요</p><div class="chips" style="flex-wrap:wrap;margin-top:6px">${parts.map(p => `<button data-p="${esc(p)}" class="${p === key ? 'on' : ''}">${esc(p === code ? '전체' : p)}</button>`).join('')}</div>`;
 function unknownSheet(task, code, r) {
-  let key = r.key;
-  const parts = r.tokens.length > 1 ? [...new Set([...r.tokens, code])] : [];
+  const parts = codeParts(code, r); let key = parts.length ? '' : r.key;
   const shotP = camTop() && Cam.stream ? shotFromVideo() : null;
   openSheet('등록되지 않은 코드', (b, sh) => {
     b.innerHTML = `<div class="box" style="margin-bottom:12px"><p class="lbl">읽은 코드</p><b style="word-break:break-all;font-size:17px">${esc(code)}</b></div>
-      ${parts.length ? `<p class="lbl">이 코드에서 <b>품목</b>을 뜻하는 부분을 고르세요</p><div class="chips" style="flex-wrap:wrap;margin-top:6px">${parts.map(p => `<button data-p="${esc(p)}" class="${p === key ? 'on' : ''}">${esc(p === code ? '전체' : p)}</button>`).join('')}</div>` : ''}
+      ${parts.length ? partChips(parts, code, key) : ''}
       <div class="btns"><button class="btn primary" id="u-link">품목에 연결하기</button></div>
       <p class="note" style="margin-bottom:12px">한 번 연결하면 다음부터 이 바코드를 바로 알아봅니다.</p>
       <div class="btns"><button class="btn" id="u-none">품목 미확인으로 저장</button></div>
       <p class="note">급하면 수량과 사진만 남기고, 품목은 사무실에서 고를 수 있습니다.</p>`;
     $$('[data-p]', b).forEach(x => x.onclick = () => { key = x.dataset.p; sh.draw(); });
-    $('#u-link', b).onclick = () => pickItem(`'${key.length > 18 ? key.slice(0, 18) + '…' : key}' 연결할 품목`, it => {
+    $('#u-link', b).onclick = () => !key ? toast('품목을 뜻하는 부분을 먼저 고르세요') : pickItem(`'${key.length > 18 ? key.slice(0, 18) + '…' : key}' 연결할 품목`, it => {
       it.barcodes = [...new Set([...(it.barcodes || []), key])]; save(); sh.close(); toast(`${it.name}에 연결했습니다`);
       entrySheet({ task, itemId: it.id, qty: r.qty || '', lot: r.lot, raw: code, via: 'bar' });
     }, { create: true });
@@ -377,8 +402,9 @@ function pickItem(title, cb, opt = {}) {
     if (opt.create) $('#pk-new', b).onclick = () => itemEdit(null, it => { sh.close(); cb(it); });
   });
 }
-// ERP로 나가는 열에 쓰이는 이름 중 아직 확인하지 않은 것 [칸, 목록, 값]
-const tmpNames = r => { const used = mapOf(r.task).map(c => c[1]); return Object.entries(HLIST).filter(([k, l]) => r.h[k] && used.includes(k) && (S.tmp[l] || []).includes(r.h[k])).map(([k, l]) => [k, l, r.h[k]]); };
+// ERP로 나가는 열에 쓰이는 이름 중 아직 확인하지 않은 것 [칸, 목록, 값]. 목록에서 지운 이름도 다시 확인받는다
+const unsure = (l, v) => (S.tmp[l] || []).includes(v) || !S.lists[l].includes(v);
+const tmpNames = r => { const used = mapOf(r.task).map(c => c[1]); return Object.entries(HLIST).filter(([k, l]) => r.h[k] && used.includes(k) && unsure(l, r.h[k])).map(([k, l]) => [k, l, r.h[k]]); };
 function issues(r) {
   const it = I(r.itemId), T = TASKS[r.task], stop = [], warn = [];
   if (!it) stop.push('품목 미확인');
@@ -393,7 +419,8 @@ function issues(r) {
 // d: 새 자료(task, itemId, qty, lot, raw, blob …) 또는 기존 자료(rec)
 function entrySheet(d) {
   const rec = d.rec, task = rec ? rec.task : d.task, T = TASKS[task], locked = rec && rec.status !== 'new';
-  let itemId = rec ? rec.itemId : d.itemId, blob = d.blob || null, h = rec ? { ...rec.h } : cleanHead(task, headOf(task)), photoUrl = '';
+  let itemId = rec ? rec.itemId : d.itemId, blob = d.blob || null, h = rec ? { ...rec.h } : cleanHead(task, headOf(task)), photoUrl = '', busy = false, keep = () => {};
+  const id = rec ? rec.id : uid();
   const v = rec || { qty: d.qty || '', bad: '', lot: d.lot || '', memo: '' };
   const cur = { qty: v.qty, bad: v.bad || '', lot: v.lot, memo: v.memo };
   const extra = (d.extra || []).filter(x => !resolveCode(S.items, x).item);
@@ -412,7 +439,7 @@ function entrySheet(d) {
       ${photoUrl ? `<img class="shot" src="${photoUrl}" alt="첨부 사진">` : ''}
       ${locked ? '' : `<div class="btns"><button class="btn small" id="e-photo">📷 ${photoUrl ? '사진 바꾸기' : '사진 첨부'}</button></div>
       <div class="btns">${rec ? '<button class="btn danger" id="e-del">삭제</button>' : ''}<button class="btn primary" id="e-save">${rec ? '저장' : camTop() ? '저장하고 계속 스캔' : '저장'}</button></div>`}`;
-    const f = s => $(s, b), keep = () => { cur.qty = f('#e-qty').value; if (T.bad) cur.bad = f('#e-bad').value; cur.lot = f('#e-lot').value; cur.memo = f('#e-memo').value; if (rec) h = { ...h, ...readHead(b) }; };
+    const f = s => $(s, b); keep = () => { cur.qty = f('#e-qty').value; if (T.bad) cur.bad = f('#e-bad').value; cur.lot = f('#e-lot').value; cur.memo = f('#e-memo').value; if (rec) h = { ...h, ...readHead(b) }; };
     if (locked) { $$('input', b).forEach(x => x.disabled = true); $$('.qty button,.quick button,.pick button', b).forEach(x => x.disabled = true); return; }
     bindHeadScan(b);
     f('#e-qty').onfocus = e => e.target.select();
@@ -420,17 +447,17 @@ function entrySheet(d) {
     $$('[data-lot]', b).forEach(x => x.onclick = () => { f('#e-lot').value = x.dataset.lot; });
     f('#e-item').onclick = () => { keep(); pickItem('품목 선택', x => { itemId = x.id; sh.draw(); }); };
     f('#e-lscan').onclick = async () => { const c = await scanOnce('LOT 스캔', x => { const r = resolveCode(S.items, x); return !r.item || !!r.lot; }); if (c) f('#e-lot').value = resolveCode(S.items, c).lot || c; };
-    f('#e-photo').onclick = async () => { const [file] = await askFile('image/*', false, true); if (!file) return; keep(); blob = (await shotFromFile(file)).blob; photoUrl = URL.createObjectURL(blob); sh.draw(); };
+    f('#e-photo').onclick = async () => { const [file] = await askFile('image/*', false, true); if (!file) return; try { blob = (await shotFromFile(file)).blob; } catch (e) { return toast('사진을 읽지 못했습니다. 다른 사진을 골라 주세요', 3000); } keep(); if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = URL.createObjectURL(blob); sh.draw(); };
     f('#e-save').onclick = async () => {
-      keep(); const qty = cur.qty === '' ? '' : num(cur.qty), bad = num(cur.bad);
+      if (busy) return; keep(); const qty = cur.qty === '' ? '' : num(cur.qty), bad = num(cur.bad);
       if (qty < 0 || bad < 0) return toast('수량은 0보다 작을 수 없습니다');
       if (!(qty > 0 || bad > 0 || (T.zero && qty === 0))) { f('#e-qty').focus(); return toast('수량을 입력하세요'); }
-      const o = { itemId, qty: qty || 0, bad, lot: cur.lot.trim(), memo: cur.memo.trim(), h: cleanHead(task, h) };
-      const id = rec ? rec.id : uid();
+      const o = { itemId, qty: qty || 0, bad, lot: cur.lot.trim(), memo: cur.memo.trim(), h: cleanHead(task, { ...h, date: h.date || rec?.h.date }) }, old = rec && { ...rec };
+      busy = true; // 사진을 저장하는 동안 한 번 더 눌러도 두 건이 되지 않게
       if (blob) { try { const p = await packBlob(blob); await idb('photos', 'readwrite', s => s.put(p, id)); o.photo = true; } catch (e) { toast('사진은 저장하지 못했습니다'); } }
       remember(o.h);
       if (rec) Object.assign(rec, o); else S.recs.push({ id, no: nextNo(), ts: Date.now(), task, raw: d.raw || '', via: d.via || 'manual', status: 'new', photo: false, ...o });
-      if (!save()) return;
+      if (!save()) { if (rec) Object.assign(rec, old); else S.recs.pop(); busy = false; return; }
       sh.close(); render(); const n = S.recs.filter(r => r.status === 'new' && r.task === task).length;
       toast(rec ? '수정했습니다' : `✔ ${I(itemId)?.name || '품목 미확인'} ${qf(o.qty)} 저장`); camPaint(); if (camTop()?.collect === task) camMsg(`전송 대기 ${n}건 · 다음 바코드를 비춰 주세요`);
       if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
@@ -438,7 +465,7 @@ function entrySheet(d) {
     if (rec) f('#e-del').onclick = () => { if (confirm('이 자료를 삭제할까요?')) { S.recs = S.recs.filter(r => r !== rec); idb('photos', 'readwrite', s => s.delete(rec.id)).catch(() => {}); save(); sh.close(); render(); toast('삭제했습니다'); } };
   }, () => { if (photoUrl) URL.revokeObjectURL(photoUrl); });
   if (blob) { photoUrl = URL.createObjectURL(blob); sh.draw(); }
-  else if (rec && rec.photo) idb('photos', 'readonly', s => s.get(rec.id)).then(openBlob).then(p => { if (p && sh.el.isConnected) { photoUrl = URL.createObjectURL(p); sh.draw(); } }).catch(() => {});
+  else if (rec && rec.photo) idb('photos', 'readonly', s => s.get(rec.id)).then(openBlob).then(p => { if (p && sh.el.isConnected) { keep(); photoUrl = URL.createObjectURL(p); sh.draw(); } }).catch(() => {});
 }
 
 // ================= ERP 전송 =================
@@ -473,7 +500,8 @@ const clean = v => typeof v === 'number' ? v : String(v ?? '').normalize('NFC').
 function buildDocs(no, task, recs, merge) {
   const cols = mapOf(task).map(([label, field, role, fix]) => ({ label: clean(label), field, type: FTYPE[field] || 'text', role, fix }));
   if (!cols.some(c => c.field === 'code')) cols.filter(c => c.field === 'name').forEach(c => { c.role = 'r'; }); // 품번 열이 없으면 품명으로 찾아 넣는다
-  const val = (c, r) => clean(c.field === 'fix' ? c.fix : cell(r, c.field)), hc = cols.filter(c => c.role === 'h' && c.field !== 'blank'), rc = cols.filter(c => c.role !== 'h'), g = new Map();
+  // 비고에는 전송번호를 함께 적어 ERP에서 중복을 찾을 수 있게 한다 (put)
+  const val = (c, r) => clean(c.field === 'fix' ? c.fix : cell(r, c.field)), put = (c, r, id) => c.field === 'memo' ? [val(c, r), `[${id}]`].filter(Boolean).join(' ') : val(c, r), hc = cols.filter(c => c.role === 'h' && c.field !== 'blank'), rc = cols.filter(c => c.role !== 'h'), g = new Map();
   for (const r of recs) { const k = JSON.stringify(hc.map(c => val(c, r))); g.has(k) ? g.get(k).push(r) : g.set(k, [r]); }
   return [...g.values()].map((rs, n) => {
     const docId = `${no}-${n + 1}`, ls = merge ? mergeRecs(rs) : rs.map(r => ({ ...r, nos: [r.no] })), codes = {}, sum = f => num(rs.reduce((a, r) => a + num(r[f]), 0));
@@ -481,9 +509,9 @@ function buildDocs(no, task, recs, merge) {
     const ts = rs.map(r => r.ts);
     return {
       docId, task, taskName: TASKS[task].l, screen: S.screens[task] || '',
-      head: hc.map(c => ({ label: c.label, field: c.field, type: c.type, value: val(c, rs[0]) })),
+      head: hc.map(c => ({ label: c.label, field: c.field, type: c.type, value: put(c, rs[0], docId) })),
       columns: rc.map(c => ({ label: c.label, field: c.field, type: c.type, role: c.role === 'c' ? 'check' : 'input' })),
-      rows: ls.map(r => rc.map(c => c.field === 'memo' ? [val(c, r), `[${docId}]`].filter(Boolean).join(' ') : val(c, r))), // 비고에 전송번호를 남겨 ERP에서 중복을 찾을 수 있게 한다
+      rows: ls.map(r => rc.map(c => put(c, r, docId))),
       sources: ls.map(r => r.nos), codes, check: { rows: ls.length, qty: sum('qty'), bad: sum('bad') },
       by: { device: S.did, name: clean(S.device) }, captured: { from: new Date(Math.min(...ts)).toISOString(), to: new Date(Math.max(...ts)).toISOString() }
     };
@@ -509,22 +537,29 @@ function makeBatch(task) {
       <div class="btns"><button class="btn primary" id="b-go">${ok.length}건을 전송 묶음으로 만들기</button></div>` : empty('보낼 수 있는 자료가 없습니다')}`;
     $$('[data-e]', b).forEach(x => x.onclick = () => entrySheet({ rec: S.recs.find(r => r.id === x.dataset.e) }));
     sh.el._refresh = () => sh.draw();
-    $$('[data-nm]', b).forEach(x => x.onclick = () => { const l = x.dataset.nm, v = x.dataset.v; if (!confirm(`ERP에 '${v}'(으)로 똑같이 등록되어 있나요?`)) return; S.tmp[l] = S.tmp[l].filter(y => y !== v); save(); render(); });
+    $$('[data-nm]', b).forEach(x => x.onclick = () => { const l = x.dataset.nm, v = x.dataset.v; if (!confirm(`ERP에 '${v}'(으)로 똑같이 등록되어 있나요?`)) return; S.tmp[l] = (S.tmp[l] || []).filter(y => y !== v); if (!S.lists[l].includes(v)) S.lists[l].push(v); save(); render(); });
     if (warn.length) $('#b-l', b).onchange = e => { loose = e.target.checked; sh.draw(); };
     if (!ok.length) return;
     $('#b-m', b).onchange = e => { merge = e.target.checked; sh.draw(); };
     $('#b-map', b).onclick = () => mapSheet(task, () => sh.draw());
     $('#b-go', b).onclick = () => {
-      const no = nextBatchNo(), auto = !ok.some(r => issues(r).warn.length); // 확인할 것이 남아 있으면 자동입력용 자료는 만들지 않는다
+      const no = nextBatchNo(), auto = !S.demo && !ok.some(r => issues(r).warn.length); // 확인할 것이 남아 있으면 자동입력용 자료는 만들지 않는다
       const bt = { id: uid(), no, task, ts: Date.now(), merge, ids: ok.map(r => r.id), status: 'sent', table: tableOf(task, ok, merge), docs: auto ? buildDocs(no, task, ok, merge) : null };
-      ok.forEach(r => { r.status = 'sent'; r.batch = bt.id; }); S.batches.push(bt); save(); sh.close(); render(); batchSheet(bt.id);
+      ok.forEach(r => { r.status = 'sent'; r.batch = bt.id; }); S.batches.push(bt);
+      if (!save()) { ok.forEach(r => { r.status = 'new'; delete r.batch; }); S.batches.pop(); return; }
+      sh.close(); render(); batchSheet(bt.id);
     };
   });
 }
 const fileName = (b, ext) => `${TASKS[b.task].l}_${ymd(new Date(b.ts))}_${b.no}.${ext}`;
 const batchXlsx = b => { const t = batchTable(b); return makeXlsx([t.head, ...t.rows], TASKS[b.task].l); };
 const batchTsv = (b, head) => { const t = batchTable(b), c = v => String(v).replace(/[\t\r\n]+/g, ' '); return [...(head ? [t.head] : []), ...t.rows].map(r => r.map(c).join('\t')).join('\r\n'); };
-const batchCsv = b => { const t = batchTable(b), c = v => typeof v === 'string' && /^(0\d+|\d{12,})$/.test(v) ? `"=""${v}"""` : `"${String(v).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`; return '\ufeff' + [t.head, ...t.rows].map(r => r.map(c).join(',')).join('\r\n'); };
+// 안드로이드 Chrome은 xlsx를 공유하지 못해 CSV가 나간다. 엑셀이 규격 1/2을 날짜로, 0012를 12로 바꾸거나 수식으로 실행하지 않게 글자라고 표시한다
+const xlText = v => !/^\d{4}-\d\d-\d\d$/.test(v) && (/^[=+\-@]./.test(v) || (/^(?=.*\d)[\d\s.,:/()%+-]*(e[+-]?\d+)?$/i.test(v) && !/^[1-9]\d{0,10}$/.test(v)) || /^(true|false)$/i.test(v) || /^\d{1,4}\s*[년월일시]/.test(v) || /^(\d{1,2}[\s-]?)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s.-]?\d{0,4}$/i.test(v));
+const batchCsv = b => {
+  const t = batchTable(b), q = s => `"${s.replace(/"/g, '""')}"`, c = v => { const s = String(v).replace(/[\t\r\n]+/g, ' '); return typeof v !== 'string' || !xlText(s) ? q(s) : s.length < 250 ? q(`="${s.replace(/"/g, '""')}"`) : q("'" + s); };
+  return '\ufeff' + [t.head, ...t.rows].map(r => r.map(c).join(',')).join('\r\n');
+};
 function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
 async function shareBatch(b) {
   const x = new File([batchXlsx(b)], fileName(b, 'xlsx'), { type: XLSX_TYPE }), c = new File([batchCsv(b)], fileName(b, 'csv'), { type: 'text/csv' });
@@ -533,23 +568,23 @@ async function shareBatch(b) {
 function batchSheet(id) {
   const B = S.batches.find(x => x.id === id); if (!B) return;
   openSheet(`${TASKS[B.task].l} ${shortNo(B.no)}`, (b, sh) => {
-    const t = batchTable(B), done = B.status === 'done', open = !S.relay || S.relay.plain; // open: 암호화하지 않은 내보내기 허용
+    const t = batchTable(B), done = B.status === 'done', open = !S.relay || S.relay.plain, docs = B.no.startsWith(S.did + '-') && B.docs; // open: 암호화하지 않은 내보내기 허용
     b.innerHTML = `${done ? `<div class="box" style="margin-bottom:12px"><b class="st-done">✔ ERP 입력 완료</b> <span class="lbl">${ymd(new Date(B.doneTs))} ${hm(B.doneTs)}</span></div>` : ''}
       ${preview(t, 8)}
       ${done ? '' : `${open ? `<h3>1. 자료 옮기기</h3>
       <div class="btns" style="margin-top:0"><button class="btn primary" id="x-xl">엑셀 저장</button><button class="btn" id="x-sh">공유 (카톡·메일)</button></div>
       <div class="btns"><button class="btn" id="x-cp">복사 (ERP 표에 붙여넣기용)</button></div>
       <p class="note">복사는 제목 줄 없이 자료만 담습니다. ERP를 쓰는 PC에서는 엑셀 파일을 열어 자료 줄만 복사해 붙여넣으면 됩니다. 이 파일들은 암호화되지 않으니 회사에서 허용한 방법으로만 옮기세요.</p>` : ''}
-      <h3>${open ? '' : '1. '}중계 PC로 보내기</h3>${B.docs ? `<div class="list">${B.docs.map(d => `<div class="row"><span class="main"><b>${esc(d.head.map(x => x.value).filter(Boolean).join(' · ') || d.taskName)}</b><small>${esc(shortNo(d.docId))} · ${d.check.rows}줄</small></span><span class="amt">${qf(d.check.qty)}${d.check.bad ? `<small>불량 ${qf(d.check.bad)}</small>` : ''}</span></div>`).join('')}</div>
-      ${S.relay ? `<div class="btns"><button class="btn ${open ? '' : 'primary'}" id="x-js">🔒 암호화해서 보내기 (ERP 저장 ${B.docs.length}번)</button></div><p class="note">‘${esc(S.relay.name)}’에서만 열 수 있습니다. 중간에 누가 파일을 가져가도 내용을 볼 수 없습니다.</p>` : '<div class="btns"><button class="btn" data-act="relay">중계 PC 등록하기</button></div>'}` : '<div class="warnbox">확인이 필요한 자료가 들어 있거나 이전 버전에서 만든 묶음이라 자동입력용 파일은 만들 수 없습니다. 묶음을 되돌려 다시 만들어 주세요.</div>'}
+      <h3>${open ? '' : '1. '}중계 PC로 보내기</h3>${docs ? `<div class="list">${docs.map(d => `<div class="row"><span class="main"><b>${esc(d.head.filter(x => x.field !== 'memo').map(x => x.value).filter(Boolean).join(' · ') || d.taskName)}</b><small>${esc(shortNo(d.docId))} · ${d.check.rows}줄</small></span><span class="amt">${qf(d.check.qty)}${d.check.bad ? `<small>불량 ${qf(d.check.bad)}</small>` : ''}</span></div>`).join('')}</div>
+      ${S.relay ? `<div class="btns"><button class="btn ${open ? '' : 'primary'}" id="x-js">🔒 암호화해서 보내기 (ERP 저장 ${docs.length}번)</button></div><p class="note">‘${esc(S.relay.name)}’에서만 열 수 있습니다. 중간에 누가 파일을 가져가도 내용을 볼 수 없습니다.</p>` : '<div class="btns"><button class="btn" data-act="relay">중계 PC 등록하기</button></div>'}` : `<div class="warnbox">${S.demo ? '샘플 자료는 중계 PC로 보낼 수 없습니다.' : B.docs ? '다른 휴대폰에서 만든 묶음이라 이 휴대폰에서는 보낼 수 없습니다. 아직 보내지 않은 것이라면 되돌려서 다시 만들어 주세요.' : '확인이 필요한 자료가 들어 있거나 이전 버전에서 만든 묶음이라 자동입력용 파일은 만들 수 없습니다. 묶음을 되돌려 다시 만들어 주세요.'}</div>`}
       <h3>2. ERP에 넣은 뒤</h3>`}
       <div class="btns" style="margin-top:0"><button class="btn" id="x-un">${done ? '완료 취소' : '묶음 되돌리기'}</button>${done ? open ? '<button class="btn" id="x-xl">엑셀 다시 받기</button>' : '' : '<button class="btn green" id="x-ok">ERP 입력 완료</button>'}</div>
       ${done ? '' : '<p class="note">완료로 표시할 때까지 이 묶음은 ‘전송 중’으로 남습니다. 되돌리면 자료가 다시 대기 상태가 되어 고칠 수 있습니다.</p>'}`;
-    const f = s => $(s, b);
+    const f = s => $(s, b); sh.el._refresh = () => sh.draw(); // 여기서 중계 PC를 등록하고 돌아오면 바로 바뀐다
     if (open) f('#x-xl').onclick = () => { download(fileName(B, 'xlsx'), batchXlsx(B)); toast('엑셀 파일을 저장했습니다'); };
     if (!done) {
       if (open) f('#x-sh').onclick = () => shareBatch(B);
-      if (B.docs && S.relay) f('#x-js').onclick = async () => shareOrSave([await sealedFile('batch', B.no, relayFile(B))], shortNo(B.no));
+      if (docs && S.relay) f('#x-js').onclick = async () => shareOrSave([await sealedFile('batch', B.no, relayFile(B))], shortNo(B.no));
       if (open) f('#x-cp').onclick = async () => { try { await navigator.clipboard.writeText(batchTsv(B)); toast(`${t.rows.length}줄을 복사했습니다`); } catch (e) { toast('복사하지 못했습니다. 엑셀 저장을 이용하세요'); } };
       f('#x-ok').onclick = () => { if (!confirm(`${t.rows.length}줄을 ERP에 모두 입력하고 저장까지 확인하셨나요?`)) return; B.status = 'done'; B.doneTs = Date.now(); batchRecs(B).forEach(r => r.status = 'done'); save(); sh.close(); render(); toast('완료로 표시했습니다'); };
     }
@@ -587,6 +622,8 @@ function mapSheet(task, onDone) {
     f('#mp-ok').onclick = () => {
       if (!m.length) return toast('열이 하나 이상 필요합니다');
       if (m.some(c => c[1] === 'fix' && !c[3].trim())) return toast('고정값이 빈 열이 있습니다');
+      const has = (...k) => m.some(c => k.includes(c[1])), miss = [!has('code', 'name') && '품번·품명', !has('qty', 'total') && '수량', !has('memo') && '메모(중복 확인용 번호가 들어가는 비고 칸)'].filter(Boolean);
+      if (miss.length && !confirm(`${miss.join(', ')} 열이 없습니다. 이대로 저장할까요?`)) return;
       S.maps[task] = m; S.screens[task] = scr.trim(); save(); sh.close(); if (onDone) onDone();
       toast(S.batches.some(x => x.task === task && x.status === 'sent') ? '저장했습니다. 이미 만든 묶음에는 적용되지 않으니, 되돌린 뒤 다시 만드세요' : '열 순서를 저장했습니다', 3500);
     };
@@ -633,10 +670,12 @@ function itemSheet(id) {
     f('#d-scan').onclick = async () => {
       const c = await scanOnce('연결할 바코드 스캔'); if (!c) return; const r = resolveCode(S.items, c);
       if (r.item) return toast(r.item.id === id ? '이미 이 품목으로 알아보는 바코드입니다' : `이미 '${r.item.name}'에 연결된 바코드입니다`, 3000);
-      i.barcodes = [...(i.barcodes || []), r.key]; save(); sh.draw(); toast('바코드를 연결했습니다');
+      const link = k => { i.barcodes = [...new Set([...(i.barcodes || []), k])]; save(); sh.draw(); toast('바코드를 연결했습니다'); }, parts = codeParts(c, r);
+      if (!parts.length) return link(r.key);
+      openSheet('바코드 연결', (b2, s2) => { b2.innerHTML = partChips(parts, c, ''); $$('[data-p]', b2).forEach(x => x.onclick = () => { s2.close(); link(x.dataset.p); }); });
     };
     f('#d-shot').onclick = () => { embedder().catch(() => {}); openCam({ title: '사진 등록: ' + i.name, mode: 'photo', onCode() {}, onPhoto: learn, onClose: () => sh.draw() }); };
-    f('#d-file').onclick = async () => { const fs = await askFile('image/*', true); if (fs.length) toast('사진을 등록하는 중…', 9000); for (const x of fs) await learn(await shotFromFile(x)); sh.draw(); };
+    f('#d-file').onclick = async () => { const fs = await askFile('image/*', true); let bad = 0; if (fs.length) toast('사진을 등록하는 중…', 9000); for (const x of fs) { let s; try { s = await shotFromFile(x); } catch (e) { bad++; continue; } await learn(s); } sh.draw(); if (bad) toast(`읽을 수 없는 사진 ${bad}장은 건너뛰었습니다`, 3500); };
     f('#d-edit').onclick = () => itemEdit(id, () => sh.draw());
   });
 }
@@ -705,7 +744,7 @@ function lockScreen() {
   const p = $('#lk-p'), ok = $('#lk-ok'), msg = m => { $('#lk-m').textContent = m; };
   const go = async () => {
     if (!p.value || ok.disabled) return; ok.disabled = true; msg('확인하는 중…'); const r = await Lock.tryPin(p.value); p.value = '';
-    try { if (r.ok) { S = hydrate(JSON.parse(await Lock.read())); if (localStorage.getItem(KEY)) await Lock.finish(); el.hidden = true; el.innerHTML = ''; await loadRefs(); return render(); } msg(pinErr(r)); }
+    try { if (r.ok) { S = hydrate(JSON.parse(await Lock.read())); if (localStorage.getItem(KEY)) await Lock.finish(); if (dead) return stopWindow(); el.hidden = true; el.innerHTML = ''; await loadRefs(); return render(); } msg(pinErr(r)); }
     catch (e) { Lock.key = null; msg('저장된 자료를 읽지 못했습니다. 관리자에게 알려 주세요'); }
     ok.disabled = false; p.focus();
   };
@@ -773,6 +812,7 @@ const askPw = () => new Promise(res => { let v = null; openSheet('백업 암호'
 
 // ================= 탭 화면 =================
 const UI = { tab: 'home', rt: '', rs: 'new', iq: '' };
+const INAPP = /KAKAOTALK|NAVER\(inapp|Line\/|FB_IAB|Instagram|; wv\)/i.test(navigator.userAgent); // 다른 앱 안의 브라우저. 카메라가 막히고 저장 공간도 Chrome과 따로다
 const TITLES = { home: 'ERP 현장입력', recs: '수집함', send: 'ERP 전송', items: '품목', more: '설정' };
 const pend = t => S.recs.filter(r => r.status === 'new' && (!t || r.task === t));
 const VIA = { bar: '바코드', photo: '사진', manual: '직접' }, ST = { new: '대기', sent: '전송 중', done: 'ERP 완료' };
@@ -780,12 +820,22 @@ function recRow(r) {
   const it = I(r.itemId), is = r.status === 'new' ? issues(r).all : [];
   return `<button class="row" data-act="rec" data-id="${r.id}"><span class="badge c-${r.task}">${TASKS[r.task].l}</span><span class="main"><b>${esc(it ? it.name : r.raw || '품목 미확인')}</b><small>${esc([hm(r.ts), VIA[r.via] + (r.photo ? '📷' : ''), r.lot && 'LOT ' + r.lot, headText({ ...r.h, date: '' }, r.task)].filter(Boolean).join(' · '))}</small>${is.length ? `<small class="w">⚠ ${esc(is.join(', '))}</small>` : ''}</span><span class="amt">${qf(r.qty)}${num(r.bad) ? `<small>불량 ${qf(r.bad)}</small>` : ''}<small class="st-${r.status}">${ST[r.status]}</small></span></button>`;
 }
+function itemRows() {
+  const q = UI.iq.trim().toLowerCase().split(/\s+/).filter(Boolean), l = S.items.filter(i => { const t = [i.name, i.code, i.spec, ...(i.barcodes || [])].join(' ').toLowerCase(); return q.every(w => t.includes(w)); }).sort(byName), nr = {};
+  REFS.forEach(r => nr[r.itemId] = (nr[r.itemId] || 0) + 1);
+  return (l.slice(0, 200).map(i => `<button class="row" data-act="item" data-id="${i.id}"><span class="main"><b>${esc(i.name)}</b><small>${esc([i.code, i.spec, i.lot && 'LOT 관리'].filter(Boolean).join(' · '))}</small></span><span class="amt"><small>바코드 ${(i.barcodes || []).length}</small><small class="${nr[i.id] ? 'st-done' : ''}">사진 ${nr[i.id] || 0}</small></span></button>`).join('') || empty(S.items.length ? '검색 결과가 없습니다' : '등록된 품목이 없습니다')) + (l.length > 200 ? empty(`${l.length}개 중 200개만 보입니다. 검색해서 찾아 주세요`) : '');
+}
 const VIEWS = {
   home() {
     const p = pend(), miss = p.filter(r => !I(r.itemId)).length, now = S.recs.filter(r => ymd(new Date(r.ts)) === today()), G = GROUPS[S.group], other = otherTasks(), op = p.filter(r => other.includes(r.task)).length;
     const stat = (l, n, act, warn) => `<button class="card ${warn ? 'warn' : ''}" ${act}><small>${l}</small><b>${n}<span>건</span></b></button>`, wait = stat('ERP 전송 대기', p.length, 'data-act="tab" data-k="send"');
     const cond = k => esc(S.head[k] ? headText({ ...headOf(k), date: '' }, k) || '조건 없음' : '눌러서 시작');
-    return `${G ? '' : `<div class="box" style="margin-bottom:12px"><p><b>주로 어떤 일을 하시나요?</b></p><p class="lbl">고른 일에 맞춰 첫 화면이 바뀝니다. 설정에서 언제든 바꿀 수 있습니다.</p><div class="g2" style="margin-top:10px">${Object.entries(GROUPS).map(([k, g]) => `<button class="pickg" data-act="group" data-k="${k}">${g.ic}<b>${g.l}</b><small>${g.d}</small></button>`).join('')}</div></div>`}${S.items.length ? '' : `<div class="box" style="margin-bottom:12px"><p><b>먼저 ERP 품목을 가져오세요</b></p><p class="lbl">품목이 있어야 바코드와 사진을 알아볼 수 있습니다. 처음이라면 샘플로 둘러봐도 됩니다.</p><div class="btns"><button class="btn primary" data-act="import">ERP 품목 가져오기</button><button class="btn" data-act="sample">샘플로 둘러보기</button></div></div>`}
+    const top = [
+      INAPP && '<div class="warnbox">카카오톡 같은 다른 앱 안에서 열려 있습니다. 카메라가 켜지지 않거나, 모은 자료가 Chrome에서 보이지 않을 수 있습니다.<div class="btns"><button class="btn small" data-act="outside">Chrome에서 열기</button></div></div>',
+      S.demo && '<div class="warnbox">샘플로 둘러보는 중입니다. 실제 자료를 넣기 전에 샘플을 지워 주세요.<div class="btns"><button class="btn small" data-act="unsample">샘플 지우고 시작하기</button></div></div>',
+      nearFull() && '<button class="warnbox missb" style="margin:0 0 10px" data-act="tab" data-k="more">⚠ 저장 공간이 거의 찼습니다. 설정에서 ERP 입력이 끝난 자료를 지워 주세요 ›</button>'
+    ].filter(Boolean).join('');
+    return `${top}${G ? '' : `<div class="box" style="margin-bottom:12px"><p><b>주로 어떤 일을 하시나요?</b></p><p class="lbl">고른 일에 맞춰 첫 화면이 바뀝니다. 설정에서 언제든 바꿀 수 있습니다.</p><div class="g2" style="margin-top:10px">${Object.entries(GROUPS).map(([k, g]) => `<button class="pickg" data-act="group" data-k="${k}">${g.ic}<b>${g.l}</b><small>${g.d}</small></button>`).join('')}</div></div>`}${S.items.length ? '' : `<div class="box" style="margin-bottom:12px"><p><b>먼저 ERP 품목을 가져오세요</b></p><p class="lbl">품목이 있어야 바코드와 사진을 알아볼 수 있습니다. 처음이라면 샘플로 둘러봐도 됩니다.</p><div class="btns"><button class="btn primary" data-act="import">ERP 품목 가져오기</button><button class="btn" data-act="sample">샘플로 둘러보기</button></div></div>`}
       <div class="g3">${G ? G.today.map(([k, l]) => stat(l, now.filter(r => r.task === k).length, `data-act="show" data-k="${k}"`)).join('') + wait : stat('오늘 수집', now.length, 'data-act="tab" data-k="recs"') + wait + stat('품목 미확인', miss, 'data-act="tab" data-k="recs"', miss)}</div>
       ${G && miss ? `<button class="warnbox missb" data-act="show">⚠ 품목을 확인하지 못한 자료 ${miss}건 ›</button>` : ''}
       <h3>무엇을 입력할까요?</h3><div class="g2 ${G ? 'tk-' + S.group : ''}">${myTasks().map(k => `<button class="task c-${k}" data-act="start" data-k="${k}">${TASKS[k].ic}<span><b>${TASKS[k].l}${pend(k).length ? `<i>${pend(k).length}</i>` : ''}</b><small>${cond(k)}</small></span></button>`).join('')}</div>
@@ -807,11 +857,9 @@ const VIEWS = {
       <h3>ERP 열 순서</h3><div class="menu">${taskKeys().map(k => `<button data-act="map" data-k="${k}">${TASKS[k].l}<span>${S.maps[k] ? '직접 맞춤' : '기본값'} ›</span></button>`).join('')}</div>`;
   },
   items() {
-    const q = UI.iq.trim().toLowerCase().split(/\s+/).filter(Boolean), l = S.items.filter(i => { const t = [i.name, i.code, i.spec, ...(i.barcodes || [])].join(' ').toLowerCase(); return q.every(w => t.includes(w)); }).sort(byName), nr = {};
-    REFS.forEach(r => nr[r.itemId] = (nr[r.itemId] || 0) + 1);
     return `<div class="bar"><input type="search" id="iq" placeholder="품명·품번·규격·바코드" value="${esc(UI.iq)}"></div>
       <div class="btns" style="margin:0 0 10px"><button class="btn small" data-act="import">ERP 가져오기</button><button class="btn small" data-act="newItem">+ 직접 등록</button><button class="btn small" data-act="labels">QR 라벨</button></div>
-      <div class="list">${l.slice(0, 200).map(i => `<button class="row" data-act="item" data-id="${i.id}"><span class="main"><b>${esc(i.name)}</b><small>${esc([i.code, i.spec, i.lot && 'LOT 관리'].filter(Boolean).join(' · '))}</small></span><span class="amt"><small>바코드 ${(i.barcodes || []).length}</small><small class="${nr[i.id] ? 'st-done' : ''}">사진 ${nr[i.id] || 0}</small></span></button>`).join('') || empty(S.items.length ? '검색 결과가 없습니다' : '등록된 품목이 없습니다')}</div>`;
+      <div class="list" id="il">${itemRows()}</div>`;
   },
   more() {
     const dn = S.recs.filter(r => r.status === 'done').length;
@@ -819,8 +867,8 @@ const VIEWS = {
       <h3>보안</h3><div class="menu"><button data-act="lock">앱 잠금 (PIN)<span class="${Lock.on() ? '' : 'low'}">${Lock.on() ? '켜짐' : '꺼짐'} ›</span></button><button data-act="relay">중계 PC 등록<span>${S.relay ? esc(S.relay.name) : '안 됨'} ›</span></button></div>
       <h3>기준 자료</h3><div class="menu"><button data-act="import">ERP 품목 가져오기<span>${S.items.length}개 ›</span></button><button data-act="lists">창고·거래처·워크센터 목록<span>›</span></button></div>
       <h3>인식 기능</h3><div class="menu"><button data-act="prep">인터넷 없는 곳에서도 쓰게 미리 받기<span id="prep">약 18MB</span></button></div><p class="note">바코드와 사진은 모두 이 기기 안에서 인식합니다. 사진이 외부로 전송되지 않습니다.</p>
-      <h3>자료 관리</h3><div class="menu"><button data-act="backup">백업 저장 (품목·바코드·학습 사진 포함)<span>›</span></button><button data-act="restore">백업에서 가져오기<span>›</span></button><button data-act="clean">ERP 입력이 끝난 자료 지우기<span>${dn}건</span></button><button data-act="sample">샘플 자료 넣기<span>›</span></button><button data-act="reset" class="low">전체 삭제<span>›</span></button></div>
-      <p class="note">자료는 이 기기 안에만 있습니다. 전송하기 전에 앱이나 브라우저 데이터를 지우면 되찾을 수 없습니다. 다른 휴대폰에 품목과 학습 사진을 옮길 때도 백업 파일을 쓰세요. 백업 파일은 암호로 잠깁니다. 수집 자료에 첨부한 증빙 사진은 백업에 들어가지 않습니다.</p>`;
+      <h3>자료 관리</h3><div class="menu"><button data-act="backup">백업 저장 (품목·바코드·학습 사진 포함)<span>›</span></button><button data-act="restore">백업에서 가져오기<span>›</span></button><button data-act="clean">ERP 입력이 끝난 자료 지우기<span>${dn}건</span></button>${S.demo ? '<button data-act="unsample">샘플 지우기<span>›</span></button>' : S.items.length || S.recs.length ? '' : '<button data-act="sample">샘플 자료 넣기<span>›</span></button>'}<button data-act="reset" class="low">전체 삭제<span>›</span></button></div>
+      <p class="note">자료는 이 기기 안에만 있습니다. 전송하기 전에 앱이나 브라우저 데이터를 지우면 되찾을 수 없습니다. 다른 휴대폰에 품목과 학습 사진을 옮길 때도 백업 파일을 쓰세요. 백업 파일은 암호로 잠깁니다. 수집 자료에 첨부한 증빙 사진은 백업에 들어가지 않습니다.</p><p class="note">앱 버전 <span id="ver"></span></p>`;
   }
 };
 const subText = () => [GROUPS[S.group]?.l, S.device].filter(Boolean).join(' · ') || '현장에서 찍고, ERP로 보내기';
@@ -832,31 +880,52 @@ function render() {
   $('#view').innerHTML = VIEWS[UI.tab]();
   if (a != null && $('#iq')) { $('#iq').focus(); $('#iq').setSelectionRange(a, a); }
   $$('.sheet').forEach(s => { if (s._refresh && s.classList.contains('open')) s._refresh(); }); // 보내기 화면에서 자료를 고치면 바로 반영
+  if ($('#ver') && window.caches) caches.keys().then(l => { const e = $('#ver'); if (e) e.textContent = (l.find(k => k.startsWith('merp-app-')) || '').slice(9) || '확인 안 됨'; }).catch(() => {});
 }
 const b64ToF32 = s => new Float32Array(unB64(s).buffer);
+// 같은 기기의 백업이면 그때로 되돌리고, 다른 기기의 백업이면 품목·목록·열 순서를 지금 것에 더한다
 async function restore(text) {
   const d = JSON.parse(text); if (d.app !== 'mcap' || !Array.isArray(d.state?.items)) throw new Error('이 앱의 백업 파일이 아닙니다');
-  const b = blank(), N = { ...b, ...d.state, lists: { ...b.lists, ...d.state.lists }, opt: { ...b.opt, ...d.state.opt } }, open = l => l.filter(r => r.status !== 'done').length;
-  N.recs.forEach(r => { r.photo = false; });
-  if (d.state.did === S.did) { // 같은 기기: 백업한 때로 되돌린다
-    N.relay = S.relay;
-    if (open(S.recs) && !confirm('이 기기의 자료가 백업 내용으로 바뀝니다. 아직 ERP에 보내지 않은 자료도 사라집니다. 계속할까요?')) return false;
-    if (S.seq.d >= (N.seq.d || '')) N.seq = S.seq.d === N.seq.d ? { d: S.seq.d, r: Math.max(S.seq.r || 0, N.seq.r || 0), b: Math.max(S.seq.b || 0, N.seq.b || 0) } : S.seq;
-  } else { // 다른 기기: 품목·목록·열 순서만 가져온다. 수집 자료까지 복사되면 두 기기에서 두 번 전송될 수 있다
-    const n = open(N.recs), take = n && confirm(`다른 기기에서 만든 백업입니다. 아직 ERP에 보내지 않은 자료 ${n}건도 이 기기로 옮길까요?\n\n휴대폰을 바꾸는 경우에만 '확인'을 누르세요. 다른 사람에게 품목만 나눠 주는 것이면 '취소'를 누르세요. 품목과 목록은 어느 쪽이든 가져옵니다.`);
-    const mine = S.items, to = {}; // 이 기기의 자료가 가리키는 품목을 새 품목으로 바꿔 연결한다
-    for (const r of S.recs) if (r.itemId && !to[r.itemId]) { const o = mine.find(i => i.id === r.itemId); let x = o && N.items.find(i => i.id === o.id || (o.code && normCode(i.code) === normCode(o.code))); if (o && !x) N.items.push(x = o); if (x) to[r.itemId] = x.id; }
-    S.recs.forEach(r => { r.itemId = to[r.itemId] || r.itemId; });
-    const add = (own, more) => take ? [...own, ...more.filter(r => !own.some(o => o.id === r.id))] : own;
-    Object.assign(N, { did: S.did, device: S.device, group: S.group || N.group, relay: S.relay, seq: S.seq, head: S.head, last: S.last, opt: S.opt, recs: add(S.recs, N.recs), batches: add(S.batches, N.batches) });
+  const O = S, N = hydrate(d.state), same = N.did === O.did, ok = x => /^[\w-]{1,40}$/.test(x), tasks = Object.keys(TASKS), uniq = (...l) => [...new Set(l.flat())];
+  N.items = N.items.filter(i => ok(i.id)); N.recs = N.recs.filter(r => ok(r.id) && tasks.includes(r.task)); N.batches = N.batches.filter(b => ok(b.id) && tasks.includes(b.task));
+  const refs = (d.refs || []).filter(r => ok(r.id) && ok(r.itemId) && /^data:image\/\w+;base64,[\w+/=]+$/.test(r.thumb)).map(r => ({ id: r.id, itemId: r.itemId, thumb: r.thumb, vec: b64ToF32(r.vec) }));
+  let own = O.recs, take = true;
+  if (same) {
+    if (!confirm('이 기기를 백업한 때로 되돌립니다. 그 뒤에 모은 대기 자료는 사라집니다.\n\n백업한 뒤 ERP에 넣고 지운 자료가 대기 상태로 다시 나타날 수 있습니다. 그런 자료는 보내지 말고 삭제하세요.\n\n계속할까요?')) return false;
+    own = own.filter(r => r.status !== 'new'); // 이미 묶음으로 보낸 자료는 지금 상태를 지켜 두 번 보내지 않게 한다
+    if (O.seq.d >= (N.seq.d || '')) N.seq = O.seq.d === N.seq.d ? { d: O.seq.d, r: Math.max(O.seq.r || 0, N.seq.r || 0), b: Math.max(O.seq.b || 0, N.seq.b || 0) } : O.seq;
+  } else { // 수집 자료까지 복사되면 두 기기에서 두 번 전송될 수 있어 휴대폰을 바꿀 때만 옮긴다
+    const n = N.recs.filter(r => r.status !== 'done').length, sure = (X, l, v) => X.lists[l].includes(v) && !(X.tmp[l] || []).includes(v), lists = {}, tmp = {}, codes = {};
+    take = n > 0 && confirm(`다른 기기에서 만든 백업입니다. 아직 ERP에 보내지 않은 자료 ${n}건도 이 기기로 옮길까요?\n\n휴대폰을 바꾸는 경우에만 '확인'을 누르세요. 다른 사람에게 품목만 나눠 주는 것이면 '취소'를 누르세요. 품목과 목록은 어느 쪽이든 가져옵니다.`);
+    for (const l in LISTS) { lists[l] = uniq(N.lists[l], O.lists[l]); tmp[l] = lists[l].filter(v => !sure(N, l, v) && !sure(O, l, v)); codes[l] = { ...O.codes[l], ...N.codes[l] }; }
+    Object.assign(N, { did: O.did, device: O.device, seq: O.seq, head: O.head, last: O.last, opt: O.opt, lists, tmp, codes, maps: { ...O.maps, ...N.maps }, screens: { ...O.screens, ...N.screens } });
   }
-  S = N;
-  const refs = await Promise.all((d.refs || []).map(r => packRef({ ...r, vec: b64ToF32(r.vec) })));
-  await idb('refs', 'readwrite', s => { s.clear(); refs.forEach(r => s.put(r)); }); await loadRefs(); save(); render();
+  const to = {}, used = new Set(own.map(r => r.itemId)); // 이 기기의 품목 → 합친 뒤의 품목
+  for (const o of O.items) {
+    const x = N.items.find(i => i.id === o.id || (o.code && normCode(i.code) === normCode(o.code)));
+    if (x) { to[o.id] = x.id; if (!same) x.barcodes = [...(x.barcodes || []), ...(o.barcodes || []).filter(c => !lookupItem(N.items, c))]; } else if (!same || used.has(o.id)) N.items.push(o);
+  }
+  if (!same) for (const r of REFS) { const itemId = to[r.itemId] || r.itemId; if (!refs.some(x => x.id === r.id) && refs.filter(x => x.itemId === itemId).length < MAXREF) refs.push({ ...r, itemId }); }
+  const ids = new Set(own.map(r => r.id)), have = new Set(await idb('photos', 'readonly', s => s.getAllKeys()).catch(() => []));
+  N.batches = [...O.batches.filter(b => own.some(r => r.batch === b.id)), ...(take ? N.batches.filter(b => !b.ids.some(i => ids.has(i))) : [])];
+  N.recs = [...own.map(r => ({ ...r, itemId: to[r.itemId] || r.itemId })), ...(take ? N.recs.filter(r => !ids.has(r.id)) : [])];
+  N.recs.forEach(r => { r.photo = have.has(r.id); if (r.status !== 'new' && !N.batches.some(b => b.id === r.batch)) { r.status = 'new'; delete r.batch; } });
+  Object.assign(N, { relay: O.relay, group: O.group || N.group, demo: false });
+  S = N; if (!save()) { S = O; return false; }
+  const packed = await Promise.all(refs.map(r => packRef(r))); await idb('refs', 'readwrite', s => { s.clear(); packed.forEach(p => s.put(p)); }); REFS = refs;
+  N.recs.forEach(r => have.delete(r.id)); await idb('photos', 'readwrite', s => { have.forEach(k => s.delete(k)); }).catch(() => {}); // 가리키는 자료가 없어진 사진
+  render();
+}
+// 샘플은 실제 자료와 섞이지 않게 빈 상태에서만 넣는다. demo 표시가 있는 동안에는 중계 PC로 보내지 않고 백업도 하지 않는다
+async function noDemo() {
+  if (!S.demo) return true; if (!confirm('샘플과, 둘러보는 동안 넣은 자료를 모두 지우고 실제 자료로 시작합니다. 계속할까요?')) return false;
+  for (const n of ['photos', 'refs']) await idb(n, 'readwrite', s => { s.clear(); }).catch(() => {});
+  const { did, device, group, relay, seq, opt } = S; REFS = []; S = { ...blank(), did, device, group, relay, seq, opt }; save(); render(); toast('샘플을 지웠습니다'); return true;
 }
 function sample() {
-  if (S.items.length && !confirm('지금 자료에 샘플을 더할까요?')) return;
-  const add = (code, name, spec, unit, type, lot, barcodes = []) => { const x = S.items.find(i => i.code === code); if (x) return x; const o = { id: uid(), code, name, spec, unit, type, lot, barcodes }; S.items.push(o); return o; };
+  if (S.items.length || S.recs.length) return toast('이미 자료가 있어 샘플을 넣지 않았습니다', 3000);
+  S.demo = true;
+  const add = (code, name, spec, unit, type, lot, barcodes = []) => { const o = { id: uid(), code, name, spec, unit, type, lot, barcodes }; S.items.push(o); return o; };
   const a = add('RM-001', '알루미늄 판재', '1T 1000×2000', '장', '원자재', true), b = add('RM-002', '육각볼트 M6', 'M6×20', 'EA', '원자재', false, ['8801234000024']), c = add('FG-100', '브라켓 A형', '100×50', 'EA', '제품', true); add('PK-001', '포장박스(중)', '400×300×200', 'EA', '저장품', false); add('FG-200', '브라켓 B형', '150×80', 'EA', '제품', true);
   const ls = { wh: ['자재창고', '제품창고', '생산현장'], partner: ['샘플금속', '샘플상사'], wc: ['프레스 1호기', '프레스 2호기'], proc: ['성형', '검사'], worker: ['홍길동'], loc: ['A-01', 'A-02'] }; for (const k in ls) S.lists[k] = [...new Set([...S.lists[k], ...ls[k]])];
   const rec = (task, it, qty, h, o = {}) => S.recs.push({ id: uid(), no: nextNo(), ts: Date.now() - S.recs.length * 6e4, task, itemId: it ? it.id : '', raw: it ? it.code : 'X-7731|L0921|40', qty, bad: 0, lot: '', memo: '', via: 'bar', status: 'new', photo: false, h: cleanHead(task, { date: today(), ...h }), ...o });
@@ -870,24 +939,38 @@ const ACT = {
   show: k => { UI.rt = k || ''; UI.rs = k ? '' : 'new'; ACT.tab('recs'); },
   tab: k => { UI.tab = k; render(); scrollTo(0, 0); }, start: k => startTask(k), scanLast: () => startTask(S.last), rs: k => { UI.rs = k; render(); }, rt: k => { UI.rt = k; render(); },
   rec: (k, id) => entrySheet({ rec: S.recs.find(r => r.id === id) }), mk: k => makeBatch(k), batch: (k, id) => batchSheet(id), map: k => mapSheet(k, render),
-  item: (k, id) => itemSheet(id), newItem: () => itemEdit(), import: importSheet, labels: labelSheet, lists: listsSheet, sample,
+  item: (k, id) => itemSheet(id), newItem: () => itemEdit(), import: async () => { if (await noDemo()) importSheet(); }, labels: labelSheet, lists: listsSheet, sample, unsample: noDemo,
+  outside: () => { location.href = /KAKAOTALK/i.test(navigator.userAgent) ? 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href) : `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;end`; setTimeout(() => toast('열리지 않으면 이 앱의 메뉴에서 ‘다른 브라우저로 열기’를 눌러 주세요', 5000), 1500); },
   camClose: () => camTop().close(), camHead: () => { const c = camTop(); if (c.collect) headSheet(c.collect); },
-  prep: async () => { const e = $('#prep'); e.textContent = '받는 중…'; try { await Promise.all([detector(), embedder()]); toast('준비됐습니다'); if ($('#prep')) $('#prep').textContent = '준비됨 ✔'; } catch (x) { toast(x.message, 3500); if ($('#prep')) $('#prep').textContent = '다시 시도'; } },
-  backup: backupSheet, lock: () => lockSheet(), relay: relaySheet,
-  restore: async () => { const [f] = await askFile('.json,application/json'); if (!f) return; try { let t = await f.text(); const o = JSON.parse(t); if (o.app === 'mcap-enc') { const pw = await askPw(); if (!pw) return; t = await openBackup(o, pw); } if (await restore(t) !== false) toast('가져왔습니다'); } catch (e) { toast(e instanceof SyntaxError ? '백업 파일을 읽지 못했습니다' : e.message, 3500); } },
+  prep: async () => { const e = $('#prep'); e.textContent = '받는 중…'; try { await Promise.all([detector(), embedder(), verified(...LIB.bar), verified(...LIB.barW)]); toast('준비됐습니다'); if ($('#prep')) $('#prep').textContent = '준비됨 ✔'; } catch (x) { toast(x.message, 3500); if ($('#prep')) $('#prep').textContent = '다시 시도'; } },
+  backup: () => S.demo ? toast('샘플은 백업할 수 없습니다. 먼저 샘플을 지우세요', 3000) : backupSheet(), lock: () => lockSheet(), relay: relaySheet,
+  restore: async () => { const [f] = await askFile('.json,application/json'); if (!f) return; try { let t = await f.text(); const o = JSON.parse(t); if (o.app === 'mcap-enc') { const pw = await askPw(); if (!pw) return; t = await openBackup(o, pw); } if (await noDemo() && await restore(t) !== false) toast('가져왔습니다'); } catch (e) { toast(e instanceof SyntaxError ? '백업 파일을 읽지 못했습니다' : e.message, 3500); } },
   clean: async () => { const d = S.recs.filter(r => r.status === 'done'); if (!d.length) return toast('지울 자료가 없습니다'); if (!confirm(`ERP 입력 완료로 표시한 ${d.length}건과 첨부 사진을 이 기기에서 지울까요?`)) return; await idb('photos', 'readwrite', s => { d.forEach(r => s.delete(r.id)); }).catch(() => {}); S.recs = S.recs.filter(r => r.status !== 'done'); S.batches = S.batches.filter(b => b.status !== 'done'); save(); render(); toast('정리했습니다'); },
   reset: async () => { const n = S.recs.filter(r => r.status !== 'done').length; if (!confirm(`품목, 바코드 연결, 학습 사진, 수집 자료를 모두 지웁니다.${n ? `\nERP에 보내지 않은 자료 ${n}건도 사라집니다.` : ''}\n되돌릴 수 없습니다. 계속할까요?`)) return; await wipeAll(); save(); render(); toast('모두 지웠습니다'); }
 };
 document.addEventListener('click', e => { const a = e.target.closest('[data-act]'); if (a) ACT[a.dataset.act](a.dataset.k, a.dataset.id); });
-const onQ = e => { if (e.target.id === 'iq' && !e.isComposing) { UI.iq = e.target.value; render(); } };
-document.addEventListener('input', onQ); document.addEventListener('compositionend', onQ);
+document.addEventListener('input', e => { if (e.target.id === 'iq') { UI.iq = e.target.value; $('#il').innerHTML = itemRows(); } }); // 목록만 다시 그린다. 한글을 조합하는 중에도 바로 찾는다
 document.addEventListener('change', e => { if (e.target.id === 'dev') { S.device = e.target.value.trim(); save(); $('#sub').textContent = subText(); toast('저장했습니다'); } });
+let swReg = null, swAt = Date.now();
 document.addEventListener('visibilitychange', () => {
+  if (dead) return;
   if (document.hidden) { hidAt = Date.now(); return stopCam(); }
+  if (swReg && Date.now() - swAt > 6 * 3600e3) { swAt = Date.now(); swReg.update().catch(() => {}); } // 며칠씩 켜 두어도 새 버전을 확인한다
   if (Lock.key && hidAt && Date.now() - hidAt > LOCKMS) return lockNow();
   if (camTop()) startCam();
 });
 
 if (window.top !== window.self) document.body.remove(); // 다른 사이트 안에 끼워 넣어 누르게 하는 속임수 방지
-else if (locked()) lockScreen(); else { render(); loadRefs().then(render); }
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+else (async () => {
+  await Promise.race([onlyWindow(), sleep(1500)]); if (locked()) return lockScreen();
+  S = loadState(); render(); loadRefs().then(render); // 다른 창이 마지막에 저장한 내용까지 읽는다
+})();
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const sw = navigator.serviceWorker, had = !!sw.controller; // 처음 설치할 때는 알리지 않는다
+  sw.addEventListener('controllerchange', () => { // 새 버전을 받았다. 막 열었고 하던 일이 없으면 바로 새로 연다
+    if (!had || dead) return;
+    if (performance.now() < 2e4 && !layers.length && !Lock.key && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName) && !sessionStorage.getItem('upd')) { sessionStorage.setItem('upd', '1'); location.reload(); }
+    else toast('새 버전을 받았습니다. 앱을 닫았다가 다시 열면 적용됩니다', 4000);
+  });
+  sw.register('sw.js').then(r => { swReg = r; }).catch(() => {});
+}

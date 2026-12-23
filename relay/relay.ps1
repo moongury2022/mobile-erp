@@ -14,6 +14,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2
 Add-Type -AssemblyName System.Core, System.Security
+$Root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Root) # .NET은 PowerShell의 현재 폴더를 모르므로 전체 경로로 바꿔 쓴다
+if ($Cmd -in 'approve', 'receive', 'show', 'block' -and -not $Arg) { throw "$Cmd 뒤에 파일이나 번호를 적어 주세요 (사용법은 이 파일 맨 위에 있습니다)" }
 $IDLE = 90 # 이 기간(일) 동안 쓰지 않은 휴대폰은 다시 승인받아야 한다
 $utf8 = New-Object Text.UTF8Encoding $false, $true
 function ConvertTo-U([byte[]]$b) { [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
@@ -58,7 +60,8 @@ $FIELDS = 'fmt', 'v', 'kind', 'kid', 'from', 'id', 'at', 'epk', 'iv', 'ct'
 $SHAPE = '\A\{"fmt":"(?<fmt>fc-sealed)","v":(?<v>1),"kind":"(?<kind>reg|batch)","kid":"(?<kid>[0-9a-f]{16})","from":"(?<from>[2-9A-Z]{5})","id":"(?<id>[0-9A-Z-]{5,40})","at":"(?<at>[0-9TZ:.-]{20,30})","epk":"(?<epk>[A-Za-z0-9_-]{86})","iv":"(?<iv>[A-Za-z0-9_-]{22})","ct":"(?<ct>[A-Za-z0-9_-]+)","mac":"(?<mac>[A-Za-z0-9_-]{43})","sig":"(?<sig>[A-Za-z0-9_-]{86})"\}\s*\z'
 function Test-Sig([byte[]]$pub, [byte[]]$data, [byte[]]$sig) { $k = Import-Pub $pub 'sig'; $e = New-Object Security.Cryptography.ECDsaCng $k; try { $e.VerifyData($data, $sig, [Security.Cryptography.HashAlgorithmName]::SHA256) } finally { $e.Dispose(); $k.Dispose() } }
 function Open-Sealed([string]$path, [string]$kind) {
-  if ((Get-Item -LiteralPath $path).Length -gt 5MB) { throw '파일이 너무 큽니다' }
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "파일을 찾을 수 없습니다: $path" }
+  $file = Get-Item -LiteralPath $path; $path = $file.FullName; if ($file.Length -gt 5MB) { throw '파일이 너무 큽니다' }
   $m = [regex]::Match([IO.File]::ReadAllText($path, $utf8), $SHAPE); if (-not $m.Success) { throw '암호화된 자료 파일이 아니거나 손상되었습니다' }
   $g = { param($n) $m.Groups[$n].Value }
   if ((& $g 'kind') -ne $kind) { throw $(if ($kind -eq 'reg') { '등록 신청 파일이 아닙니다' } else { '자료 파일이 아닙니다 (등록 신청이면 approve를 쓰세요)' }) }
@@ -115,7 +118,10 @@ try { switch ($Cmd) {
     Write-Log "approve $($r.from) $nm"; "승인했습니다: $nm ($($r.from))"
   }
   'receive' {
-    foreach ($f in $(if (Test-Path -LiteralPath $Arg -PathType Container) { Get-ChildItem -LiteralPath $Arg -Filter '*.fc.txt' -File | Sort-Object LastWriteTime } else { Get-Item -LiteralPath $Arg })) {
+    if (-not (Test-Path -LiteralPath $Arg)) { throw "찾을 수 없습니다: $Arg" }
+    $files = @(if (Test-Path -LiteralPath $Arg -PathType Container) { Get-ChildItem -LiteralPath $Arg -Filter '*.fc*.txt' -File | Sort-Object LastWriteTime } else { Get-Item -LiteralPath $Arg }) # 받을 때 이름 뒤에 (1)이 붙은 파일도 읽는다
+    if (-not $files.Count) { '받을 파일(.fc.txt)이 없습니다' }
+    foreach ($f in $files) {
       try {
         $r = Open-Sealed $f.FullName 'batch'; $o = $r.data; $b = $r.id; $hash = Get-Hex (Get-Sha ($utf8.GetBytes($r.text)))
         if ($o.format -cne 'field-capture' -or $o.version -ne 1 -or $o.batch -cne $b -or -not $b.StartsWith("$($r.from)-", 'Ordinal') -or -not @($o.docs).Count) { throw '자료 형식이 잘못되었습니다' }
@@ -135,7 +141,8 @@ try { switch ($Cmd) {
   }
   'show' {
     if ($Arg -cnotmatch '\A[0-9A-Z-]{5,40}\z') { throw '묶음번호가 잘못되었습니다' }
-    $utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes((Join-Path $ready "$Arg.dat")), $null, 'CurrentUser'))
+    $p = Join-Path $ready "$Arg.dat"; if (-not (Test-Path -LiteralPath $p)) { throw "받은 적이 없는 묶음입니다: $Arg" }
+    $utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($p), $null, 'CurrentUser'))
   }
   'devices' { if (-not $st.devices.Count) { '등록된 휴대폰이 없습니다' }; $st.devices.GetEnumerator() | Sort-Object { $_.Value.name } | ForEach-Object { [pscustomobject]@{ 기기 = $_.Key; 이름 = $_.Value.name; 승인 = $_.Value.approved.ToString('yyyy-MM-dd'); 마지막사용 = $_.Value.seen.ToString('yyyy-MM-dd'); 상태 = $(if ($_.Value.blocked) { '차단' } else { '사용' }) } } }
   'block' { if (-not $st.devices.ContainsKey($Arg)) { throw "등록되지 않은 기기 번호입니다: $Arg" }; $st.devices[$Arg].blocked = $true; Save-State; Write-Log "block $Arg"; "차단했습니다: $($st.devices[$Arg].name) ($Arg)" }
