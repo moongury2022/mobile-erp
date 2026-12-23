@@ -67,9 +67,10 @@ function save() {
 }
 
 // 사진과 학습 자료는 용량이 커서 IndexedDB에 둔다
-let _db;
-const db = () => _db || (_db = new Promise((res, rej) => { const r = indexedDB.open('mcap', 2); r.onupgradeneeded = () => { const d = r.result, no = n => !d.objectStoreNames.contains(n); if (no('photos')) d.createObjectStore('photos'); if (no('refs')) d.createObjectStore('refs', { keyPath: 'id' }); if (no('keys')) d.createObjectStore('keys'); }; r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); _db = null; }; res(r.result); }; r.onerror = () => rej(r.error); }));
-const idb = async (store, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
+// 키는 따로 둔다. 같은 저장소의 버전을 올리면 이전 버전이 다른 탭에 열려 있을 때 끝없이 기다리게 된다
+const _db = {}, STORES = { mcap: d => { d.createObjectStore('photos'); d.createObjectStore('refs', { keyPath: 'id' }); }, 'mcap-keys': d => { d.createObjectStore('keys'); } };
+const db = n => _db[n] || (_db[n] = new Promise((res, rej) => { const r = indexedDB.open(n); r.onupgradeneeded = () => STORES[n](r.result); r.onsuccess = () => res(r.result); r.onerror = () => { delete _db[n]; rej(r.error); }; }));
+const idb = async (store, mode, fn) => { const d = await db(store === 'keys' ? 'mcap-keys' : 'mcap'); return new Promise((res, rej) => { const t = d.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
 let REFS = []; // {id,itemId,vec,thumb}
 const refsOf = id => REFS.filter(r => r.itemId === id);
 const loadRefs = async () => { const l = await idb('refs', 'readonly', s => s.getAll()).catch(() => []) || []; REFS = (await Promise.all(l.map(o => openRef(o).catch(() => null)))).filter(Boolean); };
