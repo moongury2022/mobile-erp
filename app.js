@@ -15,6 +15,14 @@ const TASKS = {
   move: { l: '창고이동', q: '이동 수량', head: ['date', 'wh', 'loc', 'toWh', 'toLoc'], need: ['wh', 'toWh'], ic: svg('<path d="M4 8h14l-4-4M20 16H6l4 4"/>') },
   count: { l: '재고실사', q: '실제 수량', zero: 1, head: ['date', 'wh', 'loc'], need: ['wh'], ic: svg('<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>') }
 };
+// 사용자 그룹: 첫 화면에 먼저 보이는 작업만 다르다. 권한 구분이 아니며, 나머지 작업도 '다른 작업'에서 쓸 수 있다
+const GROUPS = {
+  log: { l: '물류', d: '입고·출고·이동·실사', tasks: ['matin', 'ship', 'move', 'count'], today: [['matin', '오늘 입고'], ['ship', '오늘 출고']], ic: TASKS.ship.ic },
+  prod: { l: '생산', d: '생산실적·자재투입', tasks: ['prod', 'matout'], today: [['prod', '오늘 실적'], ['matout', '오늘 투입']], ic: TASKS.prod.ic }
+};
+const myTasks = () => GROUPS[S.group] ? GROUPS[S.group].tasks : Object.keys(TASKS);
+const otherTasks = () => Object.keys(TASKS).filter(k => !myTasks().includes(k));
+const taskKeys = () => [...myTasks(), ...otherTasks()]; // 목록에서도 내 그룹의 작업이 먼저 나온다
 // 내보낼 수 있는 항목
 const FIELDS = {
   date: '일자', name: '품명', code: '품번', spec: '규격', unit: '단위', type: '품목자산분류', qty: '수량(양품)', bad: '불량수량', total: '생산수량(양품+불량)', lot: 'LOT 번호',
@@ -40,7 +48,7 @@ const KEY = 'mcap-v1';
 // did: 기기마다 다른 번호. 여러 명이 써도 수집번호·전송번호가 겹치지 않게 앞에 붙인다
 const newDid = () => [...crypto.getRandomValues(new Uint8Array(5))].map(x => '23456789ABCDEFGHJKMNPQRSTUVWXYZ'[x % 31]).join('');
 // codes: 목록 이름의 ERP 번호, tmp: 현장에서 처음 적어 아직 ERP 이름과 맞는지 확인하지 않은 값, seq: 날짜별 일련번호
-const blank = () => ({ did: newDid(), device: '', items: [], lists: { wh: [], loc: [], partner: [], wc: [], proc: [], worker: [] }, codes: {}, tmp: {}, seq: {}, recs: [], batches: [], maps: {}, screens: {}, head: {}, last: 'prod', opt: { plus: false }, relay: null });
+const blank = () => ({ did: newDid(), device: '', group: '', items: [], lists: { wh: [], loc: [], partner: [], wc: [], proc: [], worker: [] }, codes: {}, tmp: {}, seq: {}, recs: [], batches: [], maps: {}, screens: {}, head: {}, last: 'prod', opt: { plus: false }, relay: null });
 let S;
 const hydrate = d => { const b = blank(); return { ...b, ...d, lists: { ...b.lists, ...d.lists }, opt: { ...b.opt, ...d.opt } }; };
 function loadState() {
@@ -774,10 +782,14 @@ function recRow(r) {
 }
 const VIEWS = {
   home() {
-    const p = pend(), miss = p.filter(r => !I(r.itemId)).length, td = S.recs.filter(r => ymd(new Date(r.ts)) === today()).length;
-    return `${S.items.length ? '' : `<div class="box" style="margin-bottom:12px"><p><b>먼저 ERP 품목을 가져오세요</b></p><p class="lbl">품목이 있어야 바코드와 사진을 알아볼 수 있습니다. 처음이라면 샘플로 둘러봐도 됩니다.</p><div class="btns"><button class="btn primary" data-act="import">ERP 품목 가져오기</button><button class="btn" data-act="sample">샘플로 둘러보기</button></div></div>`}
-      <div class="g3"><button class="card" data-act="tab" data-k="recs"><small>오늘 수집</small><b>${td}<span>건</span></b></button><button class="card" data-act="tab" data-k="send"><small>ERP 전송 대기</small><b>${p.length}<span>건</span></b></button><button class="card ${miss ? 'warn' : ''}" data-act="tab" data-k="recs"><small>품목 미확인</small><b>${miss}<span>건</span></b></button></div>
-      <h3>무엇을 입력할까요?</h3><div class="g2">${Object.entries(TASKS).map(([k, T]) => `<button class="task c-${k}" data-act="start" data-k="${k}">${T.ic}<span><b>${T.l}${pend(k).length ? `<i>${pend(k).length}</i>` : ''}</b><small>${esc(S.head[k] ? headText({ ...headOf(k), date: '' }, k) || '조건 없음' : '눌러서 시작')}</small></span></button>`).join('')}</div>
+    const p = pend(), miss = p.filter(r => !I(r.itemId)).length, now = S.recs.filter(r => ymd(new Date(r.ts)) === today()), G = GROUPS[S.group], other = otherTasks(), op = p.filter(r => other.includes(r.task)).length;
+    const stat = (l, n, act, warn) => `<button class="card ${warn ? 'warn' : ''}" ${act}><small>${l}</small><b>${n}<span>건</span></b></button>`, wait = stat('ERP 전송 대기', p.length, 'data-act="tab" data-k="send"');
+    const cond = k => esc(S.head[k] ? headText({ ...headOf(k), date: '' }, k) || '조건 없음' : '눌러서 시작');
+    return `${G ? '' : `<div class="box" style="margin-bottom:12px"><p><b>주로 어떤 일을 하시나요?</b></p><p class="lbl">고른 일에 맞춰 첫 화면이 바뀝니다. 설정에서 언제든 바꿀 수 있습니다.</p><div class="g2" style="margin-top:10px">${Object.entries(GROUPS).map(([k, g]) => `<button class="pickg" data-act="group" data-k="${k}">${g.ic}<b>${g.l}</b><small>${g.d}</small></button>`).join('')}</div></div>`}${S.items.length ? '' : `<div class="box" style="margin-bottom:12px"><p><b>먼저 ERP 품목을 가져오세요</b></p><p class="lbl">품목이 있어야 바코드와 사진을 알아볼 수 있습니다. 처음이라면 샘플로 둘러봐도 됩니다.</p><div class="btns"><button class="btn primary" data-act="import">ERP 품목 가져오기</button><button class="btn" data-act="sample">샘플로 둘러보기</button></div></div>`}
+      <div class="g3">${G ? G.today.map(([k, l]) => stat(l, now.filter(r => r.task === k).length, `data-act="show" data-k="${k}"`)).join('') + wait : stat('오늘 수집', now.length, 'data-act="tab" data-k="recs"') + wait + stat('품목 미확인', miss, 'data-act="tab" data-k="recs"', miss)}</div>
+      ${G && miss ? `<button class="warnbox missb" data-act="show">⚠ 품목을 확인하지 못한 자료 ${miss}건 ›</button>` : ''}
+      <h3>무엇을 입력할까요?</h3><div class="g2 ${G ? 'tk-' + S.group : ''}">${myTasks().map(k => `<button class="task c-${k}" data-act="start" data-k="${k}">${TASKS[k].ic}<span><b>${TASKS[k].l}${pend(k).length ? `<i>${pend(k).length}</i>` : ''}</b><small>${cond(k)}</small></span></button>`).join('')}</div>
+      ${other.length ? `<details class="more-t"><summary>다른 작업 (${other.map(k => TASKS[k].l).join(' · ')})${op ? ` <b class="low">대기 ${op}</b>` : ''}</summary><div class="menu">${other.map(k => `<button data-act="start" data-k="${k}">${TASKS[k].l}<span>${cond(k)}${pend(k).length ? ` · 대기 ${pend(k).length}` : ''} ›</span></button>`).join('')}</div></details>` : ''}
       ${S.recs.length ? `<h3>방금 수집한 자료</h3><div class="list">${[...S.recs].sort((a, b) => b.ts - a.ts).slice(0, 5).map(recRow).join('')}</div>` : ''}`;
   },
   recs() {
@@ -785,14 +797,14 @@ const VIEWS = {
     for (const r of l.slice(0, 300)) { const x = ymd(new Date(r.ts)); if (x !== d) { d = x; h += `<div class="day">${d}</div>`; } h += recRow(r); }
     const chip = (act, v, cur, t) => `<button data-act="${act}" data-k="${v}" class="${cur === v ? 'on' : ''}">${t}</button>`;
     return `<div class="chips">${chip('rs', 'new', UI.rs, '대기 ' + pend().length)}${chip('rs', 'sent', UI.rs, '전송 중')}${chip('rs', 'done', UI.rs, 'ERP 완료')}${chip('rs', '', UI.rs, '전체')}</div>
-      <div class="chips">${chip('rt', '', UI.rt, '모든 작업')}${Object.entries(TASKS).map(([k, T]) => chip('rt', k, UI.rt, T.l)).join('')}</div><div class="list">${h || empty('자료가 없습니다')}</div>${l.length > 300 ? '<p class="note">최근 300건만 보입니다.</p>' : ''}`;
+      <div class="chips">${chip('rt', '', UI.rt, '모든 작업')}${taskKeys().map(k => chip('rt', k, UI.rt, TASKS[k].l)).join('')}</div><div class="list">${h || empty('자료가 없습니다')}</div>${l.length > 300 ? '<p class="note">최근 300건만 보입니다.</p>' : ''}`;
   },
   send() {
-    const ts = Object.keys(TASKS).filter(k => pend(k).length), open = S.batches.filter(b => b.status === 'sent').sort((a, b) => b.ts - a.ts), done = S.batches.filter(b => b.status === 'done').sort((a, b) => b.doneTs - a.doneTs);
+    const ts = taskKeys().filter(k => pend(k).length), open = S.batches.filter(b => b.status === 'sent').sort((a, b) => b.ts - a.ts), done = S.batches.filter(b => b.status === 'done').sort((a, b) => b.doneTs - a.doneTs);
     const br = b => `<button class="row" data-act="batch" data-id="${b.id}"><span class="badge c-${b.task}">${TASKS[b.task].l}</span><span class="main"><b>${b.no}</b><small>${ymd(new Date(b.ts))} ${hm(b.ts)} · 자료 ${b.ids.length}건</small></span><span class="amt"><small class="st-${b.status}">${ST[b.status]}</small></span></button>`;
     return `<h3 style="margin-top:4px">보낼 자료</h3><div class="list">${ts.map(k => { const p = pend(k), s = p.filter(r => issues(r).stop.length).length, w = p.filter(r => { const i = issues(r); return !i.stop.length && i.warn.length; }).length; return `<button class="row" data-act="mk" data-k="${k}"><span class="badge c-${k}">${TASKS[k].l}</span><span class="main"><b>${p.length}건 확인하고 보내기</b>${s || w ? `<small class="w">${[s && `보낼 수 없음 ${s}`, w && `확인 필요 ${w}`].filter(Boolean).join(' · ')}</small>` : '<small>빠진 내용 없음</small>'}</span><span class="amt">›</span></button>`; }).join('') || empty('보낼 자료가 없습니다')}</div>
       ${open.length ? `<h3>ERP 입력을 기다리는 묶음</h3><div class="list">${open.map(br).join('')}</div>` : ''}${done.length ? `<h3>완료</h3><div class="list">${done.slice(0, 30).map(br).join('')}</div>` : ''}
-      <h3>ERP 열 순서</h3><div class="menu">${Object.entries(TASKS).map(([k, T]) => `<button data-act="map" data-k="${k}">${T.l}<span>${S.maps[k] ? '직접 맞춤' : '기본값'} ›</span></button>`).join('')}</div>`;
+      <h3>ERP 열 순서</h3><div class="menu">${taskKeys().map(k => `<button data-act="map" data-k="${k}">${TASKS[k].l}<span>${S.maps[k] ? '직접 맞춤' : '기본값'} ›</span></button>`).join('')}</div>`;
   },
   items() {
     const q = UI.iq.trim().toLowerCase().split(/\s+/).filter(Boolean), l = S.items.filter(i => { const t = [i.name, i.code, i.spec, ...(i.barcodes || [])].join(' ').toLowerCase(); return q.every(w => t.includes(w)); }).sort(byName), nr = {};
@@ -803,7 +815,7 @@ const VIEWS = {
   },
   more() {
     const dn = S.recs.filter(r => r.status === 'done').length;
-    return `<h3 style="margin-top:4px">이 기기</h3><div class="box"><label class="f" style="margin:0">쓰는 사람 (자료마다 함께 기록됨)<input id="dev" value="${esc(S.device)}" placeholder="예: 생산1팀 김철수" maxlength="20"></label><p class="note">기기 번호 <b>${S.did}</b> · 여러 명이 써도 번호가 겹치지 않도록 이 기기에서 만든 모든 번호 앞에 붙습니다.</p></div>
+    return `<h3 style="margin-top:4px">이 기기</h3><div class="box"><div class="lbl" style="margin:0 0 4px">주로 하는 일 (첫 화면 구성)</div><div class="seg">${Object.entries(GROUPS).map(([k, g]) => `<button data-act="group" data-k="${k}" class="${S.group === k ? 'on' : ''}">${g.l}</button>`).join('')}</div><label class="f" style="margin:0">쓰는 사람 (자료마다 함께 기록됨)<input id="dev" value="${esc(S.device)}" placeholder="예: 생산1팀 김철수" maxlength="20"></label><p class="note">기기 번호 <b>${S.did}</b> · 여러 명이 써도 번호가 겹치지 않도록 이 기기에서 만든 모든 번호 앞에 붙습니다.</p></div>
       <h3>보안</h3><div class="menu"><button data-act="lock">앱 잠금 (PIN)<span class="${Lock.on() ? '' : 'low'}">${Lock.on() ? '켜짐' : '꺼짐'} ›</span></button><button data-act="relay">중계 PC 등록<span>${S.relay ? esc(S.relay.name) : '안 됨'} ›</span></button></div>
       <h3>기준 자료</h3><div class="menu"><button data-act="import">ERP 품목 가져오기<span>${S.items.length}개 ›</span></button><button data-act="lists">창고·거래처·워크센터 목록<span>›</span></button></div>
       <h3>인식 기능</h3><div class="menu"><button data-act="prep">인터넷 없는 곳에서도 쓰게 미리 받기<span id="prep">약 18MB</span></button></div><p class="note">바코드와 사진은 모두 이 기기 안에서 인식합니다. 사진이 외부로 전송되지 않습니다.</p>
@@ -811,8 +823,9 @@ const VIEWS = {
       <p class="note">자료는 이 기기 안에만 있습니다. 전송하기 전에 앱이나 브라우저 데이터를 지우면 되찾을 수 없습니다. 다른 휴대폰에 품목과 학습 사진을 옮길 때도 백업 파일을 쓰세요. 백업 파일은 암호로 잠깁니다. 수집 자료에 첨부한 증빙 사진은 백업에 들어가지 않습니다.</p>`;
   }
 };
+const subText = () => [GROUPS[S.group]?.l, S.device].filter(Boolean).join(' · ') || '현장에서 찍고, ERP로 보내기';
 function render() {
-  $('#title').textContent = TITLES[UI.tab]; $('#sub').textContent = S.device ? S.device : '현장에서 찍고, ERP로 보내기';
+  $('#title').textContent = TITLES[UI.tab]; $('#sub').textContent = subText();
   $$('#nav [data-k]').forEach(b => b.classList.toggle('on', b.dataset.k === UI.tab));
   const n = pend().length; $('#navcnt').hidden = !n; $('#navcnt').textContent = n > 99 ? '99+' : n;
   const a = document.activeElement?.id === 'iq' ? $('#iq').selectionStart : null;
@@ -835,7 +848,7 @@ async function restore(text) {
     for (const r of S.recs) if (r.itemId && !to[r.itemId]) { const o = mine.find(i => i.id === r.itemId); let x = o && N.items.find(i => i.id === o.id || (o.code && normCode(i.code) === normCode(o.code))); if (o && !x) N.items.push(x = o); if (x) to[r.itemId] = x.id; }
     S.recs.forEach(r => { r.itemId = to[r.itemId] || r.itemId; });
     const add = (own, more) => take ? [...own, ...more.filter(r => !own.some(o => o.id === r.id))] : own;
-    Object.assign(N, { did: S.did, device: S.device, relay: S.relay, seq: S.seq, head: S.head, last: S.last, opt: S.opt, recs: add(S.recs, N.recs), batches: add(S.batches, N.batches) });
+    Object.assign(N, { did: S.did, device: S.device, group: S.group || N.group, relay: S.relay, seq: S.seq, head: S.head, last: S.last, opt: S.opt, recs: add(S.recs, N.recs), batches: add(S.batches, N.batches) });
   }
   S = N;
   const refs = await Promise.all((d.refs || []).map(r => packRef({ ...r, vec: b64ToF32(r.vec) })));
@@ -853,6 +866,8 @@ function sample() {
   save(); render(); toast('샘플 자료를 넣었습니다');
 }
 const ACT = {
+  group: k => { if (k === S.group) return; S.group = k; if (!myTasks().includes(S.last)) S.last = myTasks()[0]; save(); render(); toast(`첫 화면을 ${GROUPS[k].l}용으로 바꿨습니다`); },
+  show: k => { UI.rt = k || ''; UI.rs = k ? '' : 'new'; ACT.tab('recs'); },
   tab: k => { UI.tab = k; render(); scrollTo(0, 0); }, start: k => startTask(k), scanLast: () => startTask(S.last), rs: k => { UI.rs = k; render(); }, rt: k => { UI.rt = k; render(); },
   rec: (k, id) => entrySheet({ rec: S.recs.find(r => r.id === id) }), mk: k => makeBatch(k), batch: (k, id) => batchSheet(id), map: k => mapSheet(k, render),
   item: (k, id) => itemSheet(id), newItem: () => itemEdit(), import: importSheet, labels: labelSheet, lists: listsSheet, sample,
@@ -866,7 +881,7 @@ const ACT = {
 document.addEventListener('click', e => { const a = e.target.closest('[data-act]'); if (a) ACT[a.dataset.act](a.dataset.k, a.dataset.id); });
 const onQ = e => { if (e.target.id === 'iq' && !e.isComposing) { UI.iq = e.target.value; render(); } };
 document.addEventListener('input', onQ); document.addEventListener('compositionend', onQ);
-document.addEventListener('change', e => { if (e.target.id === 'dev') { S.device = e.target.value.trim(); save(); $('#sub').textContent = S.device || '현장에서 찍고, ERP로 보내기'; toast('저장했습니다'); } });
+document.addEventListener('change', e => { if (e.target.id === 'dev') { S.device = e.target.value.trim(); save(); $('#sub').textContent = subText(); toast('저장했습니다'); } });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hidAt = Date.now(); return stopCam(); }
   if (Lock.key && hidAt && Date.now() - hidAt > LOCKMS) return lockNow();

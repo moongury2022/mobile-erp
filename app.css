@@ -35,6 +35,19 @@ h3{font-size:14px;color:var(--sub);margin:18px 4px 8px;font-weight:600}
 .task b{font-size:17px;display:flex;justify-content:space-between;align-items:center}
 .task b i{font-style:normal;font-size:12px;background:rgba(255,255,255,.25);border-radius:10px;padding:1px 8px}
 .task small{font-size:11px;opacity:.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.tk-prod{grid-template-columns:minmax(0,1fr)}
+.tk-prod .task{min-height:104px;padding:16px}
+.tk-prod .task b{font-size:20px}
+.tk-prod .task small{font-size:13px;white-space:normal}
+.more-t{margin-top:10px}
+.more-t summary{padding:8px 4px;font-size:13px;color:var(--sub);cursor:pointer}
+.more-t .menu span{overflow:hidden;text-overflow:ellipsis}
+.missb{display:block;width:100%;text-align:left;margin:8px 0 0;color:var(--danger)}
+.pickg{border:2px solid var(--line);background:#fff;border-radius:var(--r);padding:14px;text-align:center}
+.pickg svg{width:30px;height:30px;color:var(--pri)}
+.pickg b{display:block;font-size:18px}
+.pickg small{color:var(--sub);font-size:12px;display:block;word-break:keep-all}
+.more-t summary b{white-space:nowrap}
 .c-prod{--c:var(--prod)}.c-matin{--c:var(--matin)}.c-matout{--c:var(--matout)}.c-ship{--c:var(--ship)}.c-move{--c:var(--move)}.c-count{--c:var(--count)}
 .list{background:var(--card);border-radius:var(--r);border:1px solid var(--line);overflow:hidden}
 .row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:none;padding:12px 14px;border-bottom:1px solid var(--line)}
