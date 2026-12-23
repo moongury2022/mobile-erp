@@ -40,10 +40,11 @@ const KEY = 'mcap-v1';
 // did: 기기마다 다른 번호. 여러 명이 써도 수집번호·전송번호가 겹치지 않게 앞에 붙인다
 const newDid = () => [...crypto.getRandomValues(new Uint8Array(5))].map(x => '23456789ABCDEFGHJKMNPQRSTUVWXYZ'[x % 31]).join('');
 // codes: 목록 이름의 ERP 번호, tmp: 현장에서 처음 적어 아직 ERP 이름과 맞는지 확인하지 않은 값, seq: 날짜별 일련번호
-const blank = () => ({ did: newDid(), device: '', items: [], lists: { wh: [], loc: [], partner: [], wc: [], proc: [], worker: [] }, codes: {}, tmp: {}, seq: {}, recs: [], batches: [], maps: {}, screens: {}, head: {}, last: 'prod', opt: { plus: false } });
+const blank = () => ({ did: newDid(), device: '', items: [], lists: { wh: [], loc: [], partner: [], wc: [], proc: [], worker: [] }, codes: {}, tmp: {}, seq: {}, recs: [], batches: [], maps: {}, screens: {}, head: {}, last: 'prod', opt: { plus: false }, relay: null });
 let S;
+const hydrate = d => { const b = blank(); return { ...b, ...d, lists: { ...b.lists, ...d.lists }, opt: { ...b.opt, ...d.opt } }; };
 function loadState() {
-  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d) { const b = blank(); return { ...b, ...d, lists: { ...b.lists, ...d.lists }, opt: { ...b.opt, ...d.opt } }; } } catch (e) {}
+  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d) return hydrate(d); } catch (e) {}
   const n = blank();
   try { // 이전 버전에서 직접 등록한 품목·창고·거래처는 이어받는다 (샘플은 제외)
     const o = JSON.parse(localStorage.getItem('mlog-v1'));
@@ -54,16 +55,24 @@ function loadState() {
   } catch (e) {}
   return n;
 }
-S = loadState();
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { alert('저장 공간이 부족합니다. ERP 전송이 끝난 자료를 정리해 주세요.'); return false; } }
+const locked = () => Lock.on() && !Lock.key; // 잠긴 동안에는 자료가 메모리에 없고, 저장도 하지 않는다
+S = Lock.on() ? blank() : loadState();
+let writing = Promise.resolve(); // 암호화 저장은 순서대로 하나씩
+const noSpace = () => { alert('저장 공간이 부족합니다. ERP 전송이 끝난 자료를 정리해 주세요.'); return false; };
+function save() {
+  if (locked()) return false;
+  const j = JSON.stringify(S);
+  if (Lock.on()) { writing = writing.then(() => Lock.write(j)).catch(noSpace); return true; }
+  try { localStorage.setItem(KEY, j); return true; } catch (e) { return noSpace(); }
+}
 
 // 사진과 학습 자료는 용량이 커서 IndexedDB에 둔다
 let _db;
-const db = () => _db || (_db = new Promise((res, rej) => { const r = indexedDB.open('mcap', 1); r.onupgradeneeded = () => { r.result.createObjectStore('photos'); r.result.createObjectStore('refs', { keyPath: 'id' }); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+const db = () => _db || (_db = new Promise((res, rej) => { const r = indexedDB.open('mcap', 2); r.onupgradeneeded = () => { const d = r.result, no = n => !d.objectStoreNames.contains(n); if (no('photos')) d.createObjectStore('photos'); if (no('refs')) d.createObjectStore('refs', { keyPath: 'id' }); if (no('keys')) d.createObjectStore('keys'); }; r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); _db = null; }; res(r.result); }; r.onerror = () => rej(r.error); }));
 const idb = async (store, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
 let REFS = []; // {id,itemId,vec,thumb}
 const refsOf = id => REFS.filter(r => r.itemId === id);
-const loadRefs = async () => { REFS = await idb('refs', 'readonly', s => s.getAll()).catch(() => []) || []; };
+const loadRefs = async () => { const l = await idb('refs', 'readonly', s => s.getAll()).catch(() => []) || []; REFS = (await Promise.all(l.map(o => openRef(o).catch(() => null)))).filter(Boolean); };
 
 // ================= 유틸 =================
 const $ = (s, r = document) => r.querySelector(s);
@@ -137,25 +146,29 @@ function headSheet(task, next) {
 function startTask(task) { S.last = task; save(); if (!S.head[task]) headSheet(task, () => collect(task)); else collect(task); }
 
 // ================= 카메라 =================
+// 외부 라이브러리는 미리 확인해 둔 SHA-256과 같을 때만 실행한다
+const CDN = 'https://cdn.jsdelivr.net/npm/', CDNW = 'https://fastly.jsdelivr.net/npm/', VIS = CDN + '@mediapipe/tasks-vision@1.5.0/', JST = 'text/javascript';
 const LIB = {
-  bar: 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/iife/ponyfill.js', barSri: 'sha256-PjMnuFjBw7RXuzDJyLbJJ2R9NNyfFeu/NqdJ85lbKWw=',
-  vis: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0', model: 'https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite',
-  qr: 'https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/writer/index.js'
+  bar: [CDN + 'barcode-detector@3.2.6/dist/iife/ponyfill.js', 'PjMnuFjBw7RXuzDJyLbJJ2R9NNyfFeu/NqdJ85lbKWw='], barW: [CDNW + 'zxing-wasm@3.1.9/dist/reader/zxing_reader.wasm', 'mDVM1lPKRd2HVnPDSrSw6ZVnLz7adY1qt5oe2Ld4EfE='],
+  qr: [CDN + 'zxing-wasm@3.1.9/dist/iife/writer/index.js', 'xdMJgXcQ8I+pZRXTBasgInDV1EZMa9d2Ptm7MYYu2FM='], qrW: [CDNW + 'zxing-wasm@3.1.9/dist/writer/zxing_writer.wasm', 'NgJE8K4Yu9soX4n3bpOuTMnBmDwazOxz4rK76lmkSGw='],
+  vis: [VIS + 'vision_bundle.mjs', 'hBJD+ubodaq8FO4VeO24yj63GKqikUaF3tua0Zil5D4='], visJs: [VIS + 'wasm/vision_wasm_internal.js', 'Z7StZ5RJcSs3EfKXmlgPiTmA4F5szsdMiRSQlDh+2LQ='], visW: [VIS + 'wasm/vision_wasm_internal.wasm', 'GaUhI/EwEbwQZVbVxA9d7aki4BIg67msypsscpK9ASI='],
+  model: ['https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite', 'u7tMUaVaU5Ba8drsmVyhquNVBG+IObuMn1zpJxOUvEA=']
 };
-const loadScript = (src, sri) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.crossOrigin = 'anonymous'; if (sri) s.integrity = sri; s.onload = res; s.onerror = () => rej(new Error('인식 기능을 내려받지 못했습니다. 인터넷 연결을 확인하세요')); document.head.append(s); });
+const libErr = m => e => { throw /원본과/.test(e.message) ? e : new Error(m); };
+const loadScript = async lib => { const src = await verifiedUrl(...lib, JST); await new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.append(s); }); };
 let detP = null, embP = null;
 function detector() {
   return detP || (detP = (async () => {
     try { if ('BarcodeDetector' in window) { const f = (await BarcodeDetector.getSupportedFormats()).filter(x => x !== 'unknown'); if (f.length) return new BarcodeDetector({ formats: f }); } } catch (e) {}
-    if (!window.BarcodeDetectionAPI) await loadScript(LIB.bar, LIB.barSri);
+    const [wasmBinary] = await Promise.all([verified(...LIB.barW), window.BarcodeDetectionAPI || loadScript(LIB.bar)]); BarcodeDetectionAPI.prepareZXingModule({ overrides: { wasmBinary } });
     return new BarcodeDetectionAPI.BarcodeDetector({ formats: ['code_128', 'code_39', 'code_93', 'codabar', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'qr_code', 'data_matrix', 'pdf417', 'aztec'] });
-  })().catch(e => { detP = null; throw e; }));
+  })().catch(e => { detP = null; return libErr('인식 기능을 내려받지 못했습니다. 인터넷 연결을 확인하세요')(e); }));
 }
 function embedder() {
   return embP || (embP = (async () => {
-    const m = await import(LIB.vis + '/vision_bundle.mjs'), fs = await m.FilesetResolver.forVisionTasks(LIB.vis + '/wasm');
-    return m.ImageEmbedder.createFromOptions(fs, { baseOptions: { modelAssetPath: LIB.model, delegate: 'CPU' }, runningMode: 'IMAGE', l2Normalize: true });
-  })().catch(e => { embP = null; throw new Error('사진 인식 기능을 불러오지 못했습니다. 처음 한 번은 인터넷 연결이 필요합니다'); }));
+    const [m, wasmLoaderPath, wasmBinaryPath, model] = await Promise.all([verifiedUrl(...LIB.vis, JST).then(u => import(u)), verifiedUrl(...LIB.visJs, JST), verifiedUrl(...LIB.visW, 'application/wasm'), verified(...LIB.model)]);
+    return m.ImageEmbedder.createFromOptions({ wasmLoaderPath, wasmBinaryPath }, { baseOptions: { modelAssetBuffer: new Uint8Array(model), delegate: 'CPU' }, runningMode: 'IMAGE', l2Normalize: true });
+  })().catch(e => { embP = null; return libErr('사진 인식 기능을 불러오지 못했습니다. 처음 한 번은 인터넷 연결이 필요합니다')(e); }));
 }
 const Cam = { cfgs: [], stream: null, run: 0, torch: false, zoom: 1 };
 const camTop = () => Cam.cfgs[Cam.cfgs.length - 1];
@@ -259,7 +272,7 @@ async function camFile(c, file) {
 // PDA·블루투스 스캐너: 글자를 빠르게 치고 Enter를 보내는 방식
 let kb = '', kbT = 0;
 document.addEventListener('keydown', e => {
-  if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || e.ctrlKey || e.altKey || e.metaKey || locked()) return;
   const now = Date.now(); if (now - kbT > 120) kb = ''; kbT = now;
   if (e.key === 'Enter') { const c = camTop(); if (kb.length >= 3) { e.preventDefault(); if (c && topLayer() === c.layer) c.onCode(kb, []); else if (!layers.length) onScan(S.last, kb, []); } kb = ''; }
   else if (e.key.length === 1) kb += e.key;
@@ -275,7 +288,7 @@ function rank(vec) {
 const MAXREF = 12;
 async function addRef(itemId, vec, thumb) {
   const mine = refsOf(itemId); if (mine.length >= MAXREF) return false;
-  const r = { id: uid(), itemId, vec, thumb }; await idb('refs', 'readwrite', s => s.put(r)); REFS.push(r); return true;
+  const r = { id: uid(), itemId, vec, thumb }, p = await packRef(r); await idb('refs', 'readwrite', s => s.put(p)); REFS.push(r); return true;
 }
 async function delRef(id) { await idb('refs', 'readwrite', s => s.delete(id)); REFS = REFS.filter(r => r.id !== id); }
 function photoSheet(task, shot) {
@@ -405,7 +418,7 @@ function entrySheet(d) {
       if (!(qty > 0 || bad > 0 || (T.zero && qty === 0))) { f('#e-qty').focus(); return toast('수량을 입력하세요'); }
       const o = { itemId, qty: qty || 0, bad, lot: cur.lot.trim(), memo: cur.memo.trim(), h: cleanHead(task, h) };
       const id = rec ? rec.id : uid();
-      if (blob) { try { await idb('photos', 'readwrite', s => s.put(blob, id)); o.photo = true; } catch (e) { toast('사진은 저장하지 못했습니다'); } }
+      if (blob) { try { const p = await packBlob(blob); await idb('photos', 'readwrite', s => s.put(p, id)); o.photo = true; } catch (e) { toast('사진은 저장하지 못했습니다'); } }
       remember(o.h);
       if (rec) Object.assign(rec, o); else S.recs.push({ id, no: nextNo(), ts: Date.now(), task, raw: d.raw || '', via: d.via || 'manual', status: 'new', photo: false, ...o });
       if (!save()) return;
@@ -416,7 +429,7 @@ function entrySheet(d) {
     if (rec) f('#e-del').onclick = () => { if (confirm('이 자료를 삭제할까요?')) { S.recs = S.recs.filter(r => r !== rec); idb('photos', 'readwrite', s => s.delete(rec.id)).catch(() => {}); save(); sh.close(); render(); toast('삭제했습니다'); } };
   }, () => { if (photoUrl) URL.revokeObjectURL(photoUrl); });
   if (blob) { photoUrl = URL.createObjectURL(blob); sh.draw(); }
-  else if (rec && rec.photo) idb('photos', 'readonly', s => s.get(rec.id)).then(p => { if (p && sh.el.isConnected) { photoUrl = URL.createObjectURL(p); sh.draw(); } }).catch(() => {});
+  else if (rec && rec.photo) idb('photos', 'readonly', s => s.get(rec.id)).then(openBlob).then(p => { if (p && sh.el.isConnected) { photoUrl = URL.createObjectURL(p); sh.draw(); } }).catch(() => {});
 }
 
 // ================= ERP 전송 =================
@@ -506,31 +519,29 @@ const batchCsv = b => { const t = batchTable(b), c = v => typeof v === 'string' 
 function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
 async function shareBatch(b) {
   const x = new File([batchXlsx(b)], fileName(b, 'xlsx'), { type: XLSX_TYPE }), c = new File([batchCsv(b)], fileName(b, 'csv'), { type: 'text/csv' });
-  const f = navigator.canShare && [x, c].find(f => navigator.canShare({ files: [f] }));
-  if (!f) { download(x.name, x); return toast('이 기기는 바로 공유가 안 되어 파일로 저장했습니다', 3500); }
-  try { await navigator.share({ files: [f], title: f.name }); } catch (e) { if (e.name !== 'AbortError') { download(x.name, x); toast('공유하지 못해 파일로 저장했습니다', 3500); } }
+  return shareOrSave([x, c], x.name);
 }
 function batchSheet(id) {
   const B = S.batches.find(x => x.id === id); if (!B) return;
   openSheet(`${TASKS[B.task].l} ${shortNo(B.no)}`, (b, sh) => {
-    const t = batchTable(B), done = B.status === 'done';
+    const t = batchTable(B), done = B.status === 'done', open = !S.relay || S.relay.plain; // open: 암호화하지 않은 내보내기 허용
     b.innerHTML = `${done ? `<div class="box" style="margin-bottom:12px"><b class="st-done">✔ ERP 입력 완료</b> <span class="lbl">${ymd(new Date(B.doneTs))} ${hm(B.doneTs)}</span></div>` : ''}
       ${preview(t, 8)}
-      ${done ? '' : `<h3>1. 자료 옮기기</h3>
+      ${done ? '' : `${open ? `<h3>1. 자료 옮기기</h3>
       <div class="btns" style="margin-top:0"><button class="btn primary" id="x-xl">엑셀 저장</button><button class="btn" id="x-sh">공유 (카톡·메일)</button></div>
       <div class="btns"><button class="btn" id="x-cp">복사 (ERP 표에 붙여넣기용)</button></div>
-      <p class="note">복사는 제목 줄 없이 자료만 담습니다. ERP를 쓰는 PC에서는 엑셀 파일을 열어 자료 줄만 복사해 붙여넣으면 됩니다.</p>
-      <h3>중계 PC 자동입력용</h3>${B.docs ? `<div class="list">${B.docs.map(d => `<div class="row"><span class="main"><b>${esc(d.head.map(x => x.value).filter(Boolean).join(' · ') || d.taskName)}</b><small>${esc(shortNo(d.docId))} · ${d.check.rows}줄</small></span><span class="amt">${qf(d.check.qty)}${d.check.bad ? `<small>불량 ${qf(d.check.bad)}</small>` : ''}</span></div>`).join('')}</div>
-      <div class="btns"><button class="btn" id="x-js">자동입력 파일 저장 (저장 ${B.docs.length}번 분량)</button></div>` : '<div class="warnbox">확인이 필요한 자료가 들어 있거나 이전 버전에서 만든 묶음이라 자동입력용 파일은 만들 수 없습니다. 묶음을 되돌려 다시 만들어 주세요.</div>'}
+      <p class="note">복사는 제목 줄 없이 자료만 담습니다. ERP를 쓰는 PC에서는 엑셀 파일을 열어 자료 줄만 복사해 붙여넣으면 됩니다. 이 파일들은 암호화되지 않으니 회사에서 허용한 방법으로만 옮기세요.</p>` : ''}
+      <h3>${open ? '' : '1. '}중계 PC로 보내기</h3>${B.docs ? `<div class="list">${B.docs.map(d => `<div class="row"><span class="main"><b>${esc(d.head.map(x => x.value).filter(Boolean).join(' · ') || d.taskName)}</b><small>${esc(shortNo(d.docId))} · ${d.check.rows}줄</small></span><span class="amt">${qf(d.check.qty)}${d.check.bad ? `<small>불량 ${qf(d.check.bad)}</small>` : ''}</span></div>`).join('')}</div>
+      ${S.relay ? `<div class="btns"><button class="btn ${open ? '' : 'primary'}" id="x-js">🔒 암호화해서 보내기 (ERP 저장 ${B.docs.length}번)</button></div><p class="note">‘${esc(S.relay.name)}’에서만 열 수 있습니다. 중간에 누가 파일을 가져가도 내용을 볼 수 없습니다.</p>` : '<div class="btns"><button class="btn" data-act="relay">중계 PC 등록하기</button></div>'}` : '<div class="warnbox">확인이 필요한 자료가 들어 있거나 이전 버전에서 만든 묶음이라 자동입력용 파일은 만들 수 없습니다. 묶음을 되돌려 다시 만들어 주세요.</div>'}
       <h3>2. ERP에 넣은 뒤</h3>`}
-      <div class="btns" style="margin-top:0"><button class="btn" id="x-un">${done ? '완료 취소' : '묶음 되돌리기'}</button>${done ? '<button class="btn" id="x-xl">엑셀 다시 받기</button>' : '<button class="btn green" id="x-ok">ERP 입력 완료</button>'}</div>
+      <div class="btns" style="margin-top:0"><button class="btn" id="x-un">${done ? '완료 취소' : '묶음 되돌리기'}</button>${done ? open ? '<button class="btn" id="x-xl">엑셀 다시 받기</button>' : '' : '<button class="btn green" id="x-ok">ERP 입력 완료</button>'}</div>
       ${done ? '' : '<p class="note">완료로 표시할 때까지 이 묶음은 ‘전송 중’으로 남습니다. 되돌리면 자료가 다시 대기 상태가 되어 고칠 수 있습니다.</p>'}`;
     const f = s => $(s, b);
-    f('#x-xl').onclick = () => { download(fileName(B, 'xlsx'), batchXlsx(B)); toast('엑셀 파일을 저장했습니다'); };
+    if (open) f('#x-xl').onclick = () => { download(fileName(B, 'xlsx'), batchXlsx(B)); toast('엑셀 파일을 저장했습니다'); };
     if (!done) {
-      f('#x-sh').onclick = () => shareBatch(B);
-      if (B.docs) f('#x-js').onclick = () => { download(fileName(B, 'json'), new Blob([relayFile(B)], { type: 'application/json' })); toast('자동입력 파일을 저장했습니다'); };
-      f('#x-cp').onclick = async () => { try { await navigator.clipboard.writeText(batchTsv(B)); toast(`${t.rows.length}줄을 복사했습니다`); } catch (e) { toast('복사하지 못했습니다. 엑셀 저장을 이용하세요'); } };
+      if (open) f('#x-sh').onclick = () => shareBatch(B);
+      if (B.docs && S.relay) f('#x-js').onclick = async () => shareOrSave([await sealedFile('batch', B.no, relayFile(B))], shortNo(B.no));
+      if (open) f('#x-cp').onclick = async () => { try { await navigator.clipboard.writeText(batchTsv(B)); toast(`${t.rows.length}줄을 복사했습니다`); } catch (e) { toast('복사하지 못했습니다. 엑셀 저장을 이용하세요'); } };
       f('#x-ok').onclick = () => { if (!confirm(`${t.rows.length}줄을 ERP에 모두 입력하고 저장까지 확인하셨나요?`)) return; B.status = 'done'; B.doneTs = Date.now(); batchRecs(B).forEach(r => r.status = 'done'); save(); sh.close(); render(); toast('완료로 표시했습니다'); };
     }
     f('#x-un').onclick = () => {
@@ -656,7 +667,7 @@ async function labelSheet() {
   if (!list.length) return toast('품번이 있는 품목이 없습니다');
   toast('QR 라벨을 만드는 중…', 6000);
   try {
-    if (!window.ZXingWASM) await loadScript(LIB.qr);
+    if (!window.ZXingWASM) { const [wasmBinary] = await Promise.all([verified(...LIB.qrW), loadScript(LIB.qr)]); ZXingWASM.prepareZXingModule({ overrides: { wasmBinary } }); }
     const out = []; for (const i of list) { const r = await ZXingWASM.writeBarcode(i.code, { format: 'QRCode', scale: 4 }); out.push(`<div class="label"><img src="data:image/svg+xml,${encodeURIComponent(r.svg)}" alt="${esc(i.code)}"><div style="min-width:0"><b>${esc(i.name)}</b>${esc(i.code)}<br>${esc(i.spec)}</div></div>`); }
     const html = `<div class="labels">${out.join('')}</div>`; $('#toast').classList.remove('show');
     openSheet(`QR 라벨 ${list.length}개`, b => { b.innerHTML = `<p class="note" style="margin:0 2px 10px">품번이 담긴 QR입니다. 바코드가 없는 자재·제품·선반에 붙이면 바로 스캔할 수 있습니다. 검색한 품목만 나옵니다.</p>${html}<div class="btns"><button class="btn primary" id="lb-p">인쇄 (PC에서 권장)</button></div>`; $('#lb-p', b).onclick = () => { $('#print').innerHTML = html; window.print(); }; });
@@ -668,6 +679,88 @@ function listsSheet() {
     $('#l-ok', b).onclick = () => { $$('[data-l]', b).forEach(t => { const k = t.dataset.l, rows = t.value.split(/[\r\n]+/).map(x => x.split('\t').map(y => y.trim())).filter(x => x[0]); S.lists[k] = [...new Set(rows.map(x => x[0]))]; S.codes[k] = Object.fromEntries(rows.filter(x => x[1]).map(x => [x[0], x[1]])); }); S.tmp = {}; save(); sh.close(); render(); toast('목록을 저장했습니다'); };
   });
 }
+
+// ================= 보안 화면 (잠금 · 중계 PC 등록 · 백업 암호) =================
+const LOCKMS = 5 * 60e3; let hidAt = 0;
+async function lockNow() { $('#lock').hidden = false; await writing; Lock.key = null; location.reload(); } // 새로 열어 메모리에 남은 자료까지 비운다
+async function wipeAll() { // 이 기기의 자료와 키를 모두 지운다. 등록도 풀리므로 중계 PC에서 다시 승인받아야 한다
+  await writing; for (const n of ['photos', 'refs', 'keys']) await idb(n, 'readwrite', s => { s.clear(); });
+  [LOCK, KEYE, KEY, 'mlog-v1'].forEach(k => localStorage.removeItem(k)); Lock.key = null; S = blank(); REFS = [];
+}
+const waitText = ms => ms > 90e3 ? Math.ceil(ms / 60e3) + '분' : Math.ceil(ms / 1e3) + '초';
+const pinErr = r => r.wait > 0 ? `여러 번 틀렸습니다. ${waitText(r.wait)} 뒤에 다시 하세요` : `PIN이 다릅니다 (${r.fails}번 틀림)`;
+const pinBox = (id, l) => `<label class="f">${l}<input id="${id}" class="pin" type="tel" autocomplete="off" maxlength="12"></label>`;
+function lockScreen() {
+  const el = $('#lock'); el.hidden = false;
+  el.innerHTML = `<div><h2>🔒 잠겨 있습니다</h2><p class="note" id="lk-m">PIN을 입력하세요</p><input id="lk-p" class="pin" type="tel" autocomplete="off" maxlength="12"><button class="btn primary" id="lk-ok" style="width:100%">열기</button><p style="margin-top:28px"><button class="btn small" id="lk-f">PIN을 잊었어요</button></p></div>`;
+  const p = $('#lk-p'), ok = $('#lk-ok'), msg = m => { $('#lk-m').textContent = m; };
+  const go = async () => {
+    if (!p.value || ok.disabled) return; ok.disabled = true; msg('확인하는 중…'); const r = await Lock.tryPin(p.value); p.value = '';
+    try { if (r.ok) { S = hydrate(JSON.parse(await Lock.read())); if (localStorage.getItem(KEY)) await Lock.finish(); el.hidden = true; el.innerHTML = ''; await loadRefs(); return render(); } msg(pinErr(r)); }
+    catch (e) { Lock.key = null; msg('저장된 자료를 읽지 못했습니다. 관리자에게 알려 주세요'); }
+    ok.disabled = false; p.focus();
+  };
+  ok.onclick = go; p.onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#lk-f').onclick = async () => { if (!confirm('PIN은 되찾을 수 없습니다. 이 기기의 자료를 모두 지우고 처음부터 시작할까요?\n아직 ERP에 보내지 않은 자료도 사라집니다.') || !confirm('정말 모두 지울까요? 되돌릴 수 없습니다.')) return; await wipeAll(); location.reload(); };
+}
+function lockSheet(next) {
+  const on = Lock.on();
+  openSheet(on ? '앱 잠금' : '앱 잠금 켜기', (b, sh) => {
+    b.innerHTML = `<p class="note" style="margin:0 2px 12px">${on ? '5분 넘게 다른 화면에 있다가 돌아오면 PIN을 묻습니다.' : '이 휴대폰에 있는 자료와 사진을 암호화하고, 앱을 열 때 PIN을 묻습니다. PIN을 잊으면 아직 보내지 않은 자료는 되찾을 수 없습니다.'}</p>
+      ${on ? pinBox('k-0', '지금 PIN') : ''}${pinBox('k-1', '새 PIN (숫자 6자리 이상)')}${pinBox('k-2', '새 PIN 한 번 더')}
+      <div class="btns"><button class="btn primary" id="k-ok">${on ? 'PIN 바꾸기' : '잠금 켜기'}</button></div>
+      ${on ? `<div class="btns"><button class="btn small" id="k-now">지금 잠그기</button>${S.relay ? '' : '<button class="btn small low" id="k-off">잠금 끄기</button>'}</div>${S.relay ? '<p class="note">중계 PC에 등록된 동안에는 잠금을 끌 수 없습니다.</p>' : ''}` : ''}`;
+    const v = i => $('#k-' + i, b).value, busy = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast('처리하지 못했습니다: ' + e.message, 3500); } btn.disabled = false; };
+    const old = async () => { const r = await Lock.tryPin(v(0)); if (!r.ok) toast(pinErr(r), 3000); return r.ok; };
+    $('#k-ok', b).onclick = e => busy(e.target, async () => {
+      const w = pinWeak(v(1)); if (w) return toast(w, 3000); if (v(1) !== v(2)) return toast('새 PIN 두 개가 서로 다릅니다');
+      if (on) { if (!await old()) return; await Lock.change(v(0), v(1)); } else { toast('암호화하는 중…', 9000); await Lock.enable(v(1), JSON.stringify(S)); save(); }
+      sh.close(); render(); toast(on ? 'PIN을 바꿨습니다' : '잠금을 켰습니다'); if (next) next();
+    });
+    if (!on) return;
+    $('#k-now', b).onclick = lockNow;
+    if (!S.relay) $('#k-off', b).onclick = e => busy(e.target, async () => { if (!await old() || !confirm('잠금을 끄면 이 휴대폰을 주운 사람이 자료를 볼 수 있습니다. 끌까요?')) return; await writing; await Lock.disable(JSON.stringify(S)); save(); sh.close(); render(); toast('잠금을 껐습니다'); });
+  });
+}
+async function shareOrSave(files, title) { // 앞에서부터 공유할 수 있는 형식을 쓰고, 안 되면 첫 번째 파일을 저장한다
+  const f = navigator.canShare && files.find(f => navigator.canShare({ files: [f] })), dl = m => { download(files[0].name, files[0]); toast(m, 3500); };
+  if (!f) return dl('이 기기는 바로 공유가 안 되어 파일로 저장했습니다');
+  try { await navigator.share({ files: [f], title }); } catch (e) { if (e.name !== 'AbortError') dl('공유하지 못해 파일로 저장했습니다'); }
+}
+const sealedFile = async (kind, id, text) => new File([await seal(S.relay, kind, S.did, id, text)], `${id}.fc.txt`, { type: 'text/plain' });
+async function relaySheet() {
+  if (!S.relay) {
+    if (!S.device) { UI.tab = 'more'; render(); $('#dev').focus(); return toast('먼저 ‘쓰는 사람’에 이름을 적어 주세요', 3000); }
+    if (!Lock.on()) { toast('회사 자료를 보내려면 먼저 앱 잠금을 켜야 합니다', 3000); return lockSheet(relaySheet); }
+    return openSheet('중계 PC 등록', (b, sh) => {
+      b.innerHTML = `<p class="note" style="margin:0 2px 12px">관리자가 중계 PC에 띄운 등록 QR을 찍으세요. 등록하면 이 휴대폰에서 보내는 자료를 그 PC만 열 수 있습니다. 관리자가 한 번 승인하면 다시 승인받지 않아도 됩니다.</p>
+        <div class="btns"><button class="btn primary" id="p-scan">📷 등록 QR 찍기</button></div>
+        <details style="margin-top:12px"><summary class="lbl" style="padding:6px 2px">카메라를 쓸 수 없을 때</summary><label class="f" style="margin-top:8px">등록 문자 붙여넣기<textarea id="p-t" rows="3"></textarea></label><button class="btn small" id="p-ok" style="width:100%">등록</button></details>`;
+      const pair = async t => { try { const p = await parsePair(t); if (!confirm(`'${p.relay.name}'에 등록할까요?\n관리자가 직접 보여 준 QR일 때만 진행하세요.`)) return; S.relay = { ...p.relay, code: p.code, at: Date.now() }; save(); sh.close(); render(); relaySheet(); } catch (e) { toast(e.message, 3500); } };
+      $('#p-scan', b).onclick = async () => { const t = await scanOnce('등록 QR 찍기', x => x.startsWith('FCP1.')); if (t) pair(t); };
+      $('#p-ok', b).onclick = () => pair($('#p-t', b).value);
+    });
+  }
+  const pub = await devicePub(), no = await checkNo(S.relay, pub);
+  openSheet('중계 PC 등록', (b, sh) => {
+    b.innerHTML = `<div class="box"><p style="margin:0"><b>${esc(S.relay.name)}</b></p><p class="lbl">확인 번호</p><div class="bigno">${no}</div><p class="note" style="margin:0">중계 PC에서 승인할 때 관리자에게 이 번호를 불러 주세요.</p></div>
+      <div class="btns"><button class="btn primary" id="p-reg">등록 신청 보내기</button></div><p class="note">신청 파일은 암호화되어 있어 중계 PC만 열 수 있습니다. 이미 승인받았다면 다시 보낼 필요가 없습니다.</p>
+      <div class="btns"><button class="btn small low" id="p-un">등록 해제</button></div>`;
+    $('#p-reg', b).onclick = async () => shareOrSave([await sealedFile('reg', S.did, JSON.stringify({ v: 1, did: S.did, name: clean(S.device), pub: toU(pub), code: S.relay.code }))], '등록 신청');
+    $('#p-un', b).onclick = () => { if (!confirm('등록을 해제할까요? 다시 쓰려면 새 QR로 등록하고 승인받아야 합니다.')) return; S.relay = null; save(); sh.close(); render(); toast('등록을 해제했습니다'); };
+  });
+}
+function backupSheet() {
+  openSheet('백업 저장', (b, sh) => {
+    b.innerHTML = `<p class="note" style="margin:0 2px 12px">백업 파일은 암호로 잠급니다. 가져올 때 같은 암호가 필요하고, 잊으면 열 수 없습니다. 중계 PC 등록 정보는 들어가지 않습니다.</p><label class="f">백업 암호 (10자 이상)<input id="bk-1" type="password" autocomplete="new-password"></label><label class="f">한 번 더<input id="bk-2" type="password" autocomplete="new-password"></label><div class="btns"><button class="btn primary" id="bk-ok">저장</button></div>`;
+    $('#bk-ok', b).onclick = async () => {
+      const p = $('#bk-1', b).value; if (p.length < 10) return toast('암호는 10자 이상이어야 합니다'); if (p !== $('#bk-2', b).value) return toast('암호 두 개가 서로 다릅니다');
+      download(`현장입력_백업_${today()}.json`, new Blob([await lockBackup(backupText(), p)], { type: 'application/json' })); sh.close(); toast('백업 파일을 저장했습니다');
+    };
+  });
+}
+const backupText = () => JSON.stringify({ app: 'mcap', state: { ...S, relay: null }, refs: REFS.map(r => ({ ...r, vec: toB64(r.vec) })) });
+const askPw = () => new Promise(res => { let v = null; openSheet('백업 암호', (b, sh) => { b.innerHTML = '<label class="f">백업할 때 정한 암호<input id="pw-1" type="password" autocomplete="off"></label><div class="btns"><button class="btn primary" id="pw-ok">가져오기</button></div>'; $('#pw-ok', b).onclick = () => { v = $('#pw-1', b).value; sh.close(); }; }, () => res(v)); });
 
 // ================= 탭 화면 =================
 const UI = { tab: 'home', rt: '', rs: 'new', iq: '' };
@@ -710,10 +803,11 @@ const VIEWS = {
   more() {
     const dn = S.recs.filter(r => r.status === 'done').length;
     return `<h3 style="margin-top:4px">이 기기</h3><div class="box"><label class="f" style="margin:0">쓰는 사람 (자료마다 함께 기록됨)<input id="dev" value="${esc(S.device)}" placeholder="예: 생산1팀 김철수" maxlength="20"></label><p class="note">기기 번호 <b>${S.did}</b> · 여러 명이 써도 번호가 겹치지 않도록 이 기기에서 만든 모든 번호 앞에 붙습니다.</p></div>
+      <h3>보안</h3><div class="menu"><button data-act="lock">앱 잠금 (PIN)<span class="${Lock.on() ? '' : 'low'}">${Lock.on() ? '켜짐' : '꺼짐'} ›</span></button><button data-act="relay">중계 PC 등록<span>${S.relay ? esc(S.relay.name) : '안 됨'} ›</span></button></div>
       <h3>기준 자료</h3><div class="menu"><button data-act="import">ERP 품목 가져오기<span>${S.items.length}개 ›</span></button><button data-act="lists">창고·거래처·워크센터 목록<span>›</span></button></div>
       <h3>인식 기능</h3><div class="menu"><button data-act="prep">인터넷 없는 곳에서도 쓰게 미리 받기<span id="prep">약 18MB</span></button></div><p class="note">바코드와 사진은 모두 이 기기 안에서 인식합니다. 사진이 외부로 전송되지 않습니다.</p>
       <h3>자료 관리</h3><div class="menu"><button data-act="backup">백업 저장 (품목·바코드·학습 사진 포함)<span>›</span></button><button data-act="restore">백업에서 가져오기<span>›</span></button><button data-act="clean">ERP 입력이 끝난 자료 지우기<span>${dn}건</span></button><button data-act="sample">샘플 자료 넣기<span>›</span></button><button data-act="reset" class="low">전체 삭제<span>›</span></button></div>
-      <p class="note">자료는 이 기기 안에만 있습니다. 전송하기 전에 앱이나 브라우저 데이터를 지우면 되찾을 수 없습니다. 다른 휴대폰에 품목과 학습 사진을 옮길 때도 백업 파일을 쓰세요. 수집 자료에 첨부한 증빙 사진은 백업에 들어가지 않습니다.</p>`;
+      <p class="note">자료는 이 기기 안에만 있습니다. 전송하기 전에 앱이나 브라우저 데이터를 지우면 되찾을 수 없습니다. 다른 휴대폰에 품목과 학습 사진을 옮길 때도 백업 파일을 쓰세요. 백업 파일은 암호로 잠깁니다. 수집 자료에 첨부한 증빙 사진은 백업에 들어가지 않습니다.</p>`;
   }
 };
 function render() {
@@ -725,13 +819,13 @@ function render() {
   if (a != null && $('#iq')) { $('#iq').focus(); $('#iq').setSelectionRange(a, a); }
   $$('.sheet').forEach(s => { if (s._refresh && s.classList.contains('open')) s._refresh(); }); // 보내기 화면에서 자료를 고치면 바로 반영
 }
-const abToB64 = a => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
-const b64ToF32 = s => new Float32Array(Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer);
+const b64ToF32 = s => new Float32Array(unB64(s).buffer);
 async function restore(text) {
   const d = JSON.parse(text); if (d.app !== 'mcap' || !Array.isArray(d.state?.items)) throw new Error('이 앱의 백업 파일이 아닙니다');
   const b = blank(), N = { ...b, ...d.state, lists: { ...b.lists, ...d.state.lists }, opt: { ...b.opt, ...d.state.opt } }, open = l => l.filter(r => r.status !== 'done').length;
   N.recs.forEach(r => { r.photo = false; });
   if (d.state.did === S.did) { // 같은 기기: 백업한 때로 되돌린다
+    N.relay = S.relay;
     if (open(S.recs) && !confirm('이 기기의 자료가 백업 내용으로 바뀝니다. 아직 ERP에 보내지 않은 자료도 사라집니다. 계속할까요?')) return false;
     if (S.seq.d >= (N.seq.d || '')) N.seq = S.seq.d === N.seq.d ? { d: S.seq.d, r: Math.max(S.seq.r || 0, N.seq.r || 0), b: Math.max(S.seq.b || 0, N.seq.b || 0) } : S.seq;
   } else { // 다른 기기: 품목·목록·열 순서만 가져온다. 수집 자료까지 복사되면 두 기기에서 두 번 전송될 수 있다
@@ -740,10 +834,11 @@ async function restore(text) {
     for (const r of S.recs) if (r.itemId && !to[r.itemId]) { const o = mine.find(i => i.id === r.itemId); let x = o && N.items.find(i => i.id === o.id || (o.code && normCode(i.code) === normCode(o.code))); if (o && !x) N.items.push(x = o); if (x) to[r.itemId] = x.id; }
     S.recs.forEach(r => { r.itemId = to[r.itemId] || r.itemId; });
     const add = (own, more) => take ? [...own, ...more.filter(r => !own.some(o => o.id === r.id))] : own;
-    Object.assign(N, { did: S.did, device: S.device, seq: S.seq, head: S.head, last: S.last, opt: S.opt, recs: add(S.recs, N.recs), batches: add(S.batches, N.batches) });
+    Object.assign(N, { did: S.did, device: S.device, relay: S.relay, seq: S.seq, head: S.head, last: S.last, opt: S.opt, recs: add(S.recs, N.recs), batches: add(S.batches, N.batches) });
   }
   S = N;
-  await idb('refs', 'readwrite', s => { s.clear(); for (const r of d.refs || []) s.put({ ...r, vec: b64ToF32(r.vec) }); }); await loadRefs(); save(); render();
+  const refs = await Promise.all((d.refs || []).map(r => packRef({ ...r, vec: b64ToF32(r.vec) })));
+  await idb('refs', 'readwrite', s => { s.clear(); refs.forEach(r => s.put(r)); }); await loadRefs(); save(); render();
 }
 function sample() {
   if (S.items.length && !confirm('지금 자료에 샘플을 더할까요?')) return;
@@ -762,16 +857,21 @@ const ACT = {
   item: (k, id) => itemSheet(id), newItem: () => itemEdit(), import: importSheet, labels: labelSheet, lists: listsSheet, sample,
   camClose: () => camTop().close(), camHead: () => { const c = camTop(); if (c.collect) headSheet(c.collect); },
   prep: async () => { const e = $('#prep'); e.textContent = '받는 중…'; try { await Promise.all([detector(), embedder()]); toast('준비됐습니다'); if ($('#prep')) $('#prep').textContent = '준비됨 ✔'; } catch (x) { toast(x.message, 3500); if ($('#prep')) $('#prep').textContent = '다시 시도'; } },
-  backup: () => { download(`현장입력_백업_${today()}.json`, new Blob([JSON.stringify({ app: 'mcap', state: S, refs: REFS.map(r => ({ ...r, vec: abToB64(r.vec) })) })], { type: 'application/json' })); toast('백업 파일을 저장했습니다'); },
-  restore: async () => { const [f] = await askFile('.json,application/json'); if (!f) return; try { if (await restore(await f.text()) !== false) toast('가져왔습니다'); } catch (e) { toast(e instanceof SyntaxError ? '백업 파일을 읽지 못했습니다' : e.message, 3500); } },
+  backup: backupSheet, lock: () => lockSheet(), relay: relaySheet,
+  restore: async () => { const [f] = await askFile('.json,application/json'); if (!f) return; try { let t = await f.text(); const o = JSON.parse(t); if (o.app === 'mcap-enc') { const pw = await askPw(); if (!pw) return; t = await openBackup(o, pw); } if (await restore(t) !== false) toast('가져왔습니다'); } catch (e) { toast(e instanceof SyntaxError ? '백업 파일을 읽지 못했습니다' : e.message, 3500); } },
   clean: async () => { const d = S.recs.filter(r => r.status === 'done'); if (!d.length) return toast('지울 자료가 없습니다'); if (!confirm(`ERP 입력 완료로 표시한 ${d.length}건과 첨부 사진을 이 기기에서 지울까요?`)) return; await idb('photos', 'readwrite', s => { d.forEach(r => s.delete(r.id)); }).catch(() => {}); S.recs = S.recs.filter(r => r.status !== 'done'); S.batches = S.batches.filter(b => b.status !== 'done'); save(); render(); toast('정리했습니다'); },
-  reset: async () => { const n = S.recs.filter(r => r.status !== 'done').length; if (!confirm(`품목, 바코드 연결, 학습 사진, 수집 자료를 모두 지웁니다.${n ? `\nERP에 보내지 않은 자료 ${n}건도 사라집니다.` : ''}\n되돌릴 수 없습니다. 계속할까요?`)) return; S = blank(); await idb('refs', 'readwrite', s => { s.clear(); }); await idb('photos', 'readwrite', s => { s.clear(); }); REFS = []; save(); render(); toast('모두 지웠습니다'); }
+  reset: async () => { const n = S.recs.filter(r => r.status !== 'done').length; if (!confirm(`품목, 바코드 연결, 학습 사진, 수집 자료를 모두 지웁니다.${n ? `\nERP에 보내지 않은 자료 ${n}건도 사라집니다.` : ''}\n되돌릴 수 없습니다. 계속할까요?`)) return; await wipeAll(); save(); render(); toast('모두 지웠습니다'); }
 };
 document.addEventListener('click', e => { const a = e.target.closest('[data-act]'); if (a) ACT[a.dataset.act](a.dataset.k, a.dataset.id); });
 const onQ = e => { if (e.target.id === 'iq' && !e.isComposing) { UI.iq = e.target.value; render(); } };
 document.addEventListener('input', onQ); document.addEventListener('compositionend', onQ);
 document.addEventListener('change', e => { if (e.target.id === 'dev') { S.device = e.target.value.trim(); save(); $('#sub').textContent = S.device || '현장에서 찍고, ERP로 보내기'; toast('저장했습니다'); } });
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); else if (camTop()) startCam(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hidAt = Date.now(); return stopCam(); }
+  if (Lock.key && hidAt && Date.now() - hidAt > LOCKMS) return lockNow();
+  if (camTop()) startCam();
+});
 
-render(); loadRefs().then(render);
+if (window.top !== window.self) document.body.remove(); // 다른 사이트 안에 끼워 넣어 누르게 하는 속임수 방지
+else if (locked()) lockScreen(); else { render(); loadRefs().then(render); }
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

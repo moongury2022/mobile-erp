@@ -1,7 +1,7 @@
 // 앱 파일: 네트워크 우선, 실패하면(오프라인) 캐시 사용
 // 인식 라이브러리: 버전이 고정된 주소라 한 번 받으면 캐시에서 바로 사용
-const CACHE = 'merp-v3', LIBS = 'merp-lib-v1';
-const ASSETS = ['./', './index.html', './app.css', './lib.js', './app.js', './manifest.json', './icon-192.png', './icon-512.png'];
+const CACHE = 'merp-v4', LIBS = 'merp-lib-v1';
+const ASSETS = ['./', './index.html', './app.css', './lib.js', './secure.js', './app.js', './manifest.json', './icon-192.png', './icon-512.png'];
 const isLib = u => /^(cdn|fastly)\.jsdelivr\.net$/.test(u.hostname) || (u.hostname === 'storage.googleapis.com' && u.pathname.startsWith('/mediapipe-models/'));
 
 self.addEventListener('install', e => {

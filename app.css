@@ -150,3 +150,10 @@ button.row:active{background:#f0f3fa}
 .label b{display:block;font-size:12px}
 #print{display:none}
 @media print{body>*:not(#print){display:none!important}#print{display:block}#print .labels{grid-template-columns:repeat(3,minmax(0,1fr))}body{background:#fff}}
+
+#lock{position:fixed;inset:0;z-index:998;background:var(--bg);overflow:auto;padding:18vh 24px 24px}
+#lock>div{max-width:340px;margin:0 auto;text-align:center}
+#lock h2{font-size:20px;margin:0 0 6px}
+#lock input{width:100%;margin:18px 0 10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:26px;letter-spacing:8px;text-align:center}
+.pin{-webkit-text-security:disc}
+.bigno{font-size:32px;font-weight:800;letter-spacing:3px;text-align:center;margin:6px 0}
