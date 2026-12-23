@@ -18,8 +18,13 @@ const TASKS = {
 // 내보낼 수 있는 항목
 const FIELDS = {
   date: '일자', name: '품명', code: '품번', spec: '규격', unit: '단위', type: '품목자산분류', qty: '수량(양품)', bad: '불량수량', total: '생산수량(양품+불량)', lot: 'LOT 번호',
-  wh: '창고', loc: '위치', toWh: '도착 창고', toLoc: '도착 위치', partner: '거래처', wo: '작업지시번호', wc: '워크센터', proc: '공정', worker: '작업자', ref: '참조번호', memo: '메모', raw: '스캔한 코드', no: '수집번호', time: '수집시각', blank: '(빈 열)'
+  wh: '창고', loc: '위치', toWh: '도착 창고', toLoc: '도착 위치', partner: '거래처', wo: '작업지시번호', wc: '워크센터', proc: '공정', worker: '작업자', ref: '참조번호', memo: '메모', raw: '스캔한 코드', no: '수집번호', time: '수집시각', fix: '고정값', blank: '(빈 열)'
 };
+// 자동입력 자료에서 각 칸의 쓰임: h 머리(화면 위쪽 한 번) / r 표(줄마다 입력) / c 확인(ERP가 채운 값과 비교만)
+const ROLES = { h: '머리', r: '표', c: '확인' };
+const HEADF = { prod: ['date'], matin: ['date', 'partner'], matout: ['date', 'wo'], ship: ['date', 'partner'], move: ['date', 'wh', 'toWh'], count: ['date', 'wh'] };
+const FTYPE = { date: 'date', qty: 'number', bad: 'number', total: 'number', code: 'lookup', partner: 'lookup', wh: 'lookup', toWh: 'lookup', loc: 'lookup', toLoc: 'lookup', wc: 'lookup', proc: 'lookup', worker: 'lookup', wo: 'lookup', fix: 'fixed', blank: 'skip' };
+const defRole = (t, f) => HEADF[t].includes(f) ? 'h' : ['name', 'spec', 'unit', 'type'].includes(f) ? 'c' : 'r';
 const DEFMAP = {
   prod: [['작업일', 'date'], ['작업지시번호', 'wo'], ['워크센터', 'wc'], ['제품명', 'name'], ['제품번호', 'code'], ['규격', 'spec'], ['공정', 'proc'], ['생산수량', 'total'], ['양품수량', 'qty'], ['불량수량', 'bad'], ['대표작업자', 'worker'], ['LotNo', 'lot'], ['특이사항', 'memo']],
   matin: [['입고일', 'date'], ['거래처', 'partner'], ['자재명', 'name'], ['자재번호', 'code'], ['규격', 'spec'], ['단위', 'unit'], ['수량', 'qty'], ['창고', 'wh'], ['LotNo', 'lot'], ['비고', 'memo']],
@@ -28,11 +33,14 @@ const DEFMAP = {
   move: [['이동일', 'date'], ['품명', 'name'], ['품번', 'code'], ['규격', 'spec'], ['단위', 'unit'], ['수량', 'qty'], ['출고창고', 'wh'], ['도착창고', 'toWh'], ['LotNo', 'lot'], ['비고', 'memo']],
   count: [['실사일', 'date'], ['창고', 'wh'], ['위치', 'loc'], ['품명', 'name'], ['품번', 'code'], ['규격', 'spec'], ['단위', 'unit'], ['LotNo', 'lot'], ['실사수량', 'qty'], ['비고', 'memo']]
 };
-const mapOf = t => S.maps[t] || DEFMAP[t];
+const mapOf = t => (S.maps[t] || DEFMAP[t]).map(([label, field, role, fix]) => [label, field, role || defRole(t, field), fix || '']);
 
 // ================= 저장소 =================
 const KEY = 'mcap-v1';
-const blank = () => ({ device: '', items: [], lists: { wh: [], loc: [], partner: [], wc: [], proc: [], worker: [] }, recs: [], batches: [], maps: {}, head: {}, last: 'prod', opt: { plus: false } });
+// did: 기기마다 다른 번호. 여러 명이 써도 수집번호·전송번호가 겹치지 않게 앞에 붙인다
+const newDid = () => [...crypto.getRandomValues(new Uint8Array(5))].map(x => '23456789ABCDEFGHJKMNPQRSTUVWXYZ'[x % 31]).join('');
+// codes: 목록 이름의 ERP 번호, tmp: 현장에서 처음 적어 아직 ERP 이름과 맞는지 확인하지 않은 값, seq: 날짜별 일련번호
+const blank = () => ({ did: newDid(), device: '', items: [], lists: { wh: [], loc: [], partner: [], wc: [], proc: [], worker: [] }, codes: {}, tmp: {}, seq: {}, recs: [], batches: [], maps: {}, screens: {}, head: {}, last: 'prod', opt: { plus: false } });
 let S;
 function loadState() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d) { const b = blank(); return { ...b, ...d, lists: { ...b.lists, ...d.lists }, opt: { ...b.opt, ...d.opt } }; } } catch (e) {}
@@ -108,7 +116,7 @@ function headOf(task) {
 }
 const cleanHead = (task, h) => Object.fromEntries(TASKS[task].head.map(k => [k, h[k] || '']));
 const headText = (h, task) => TASKS[task].head.map(k => k === 'date' ? (h.date || '').slice(5).replace('-', '/') : h[k]).filter(Boolean).join(' · ');
-function remember(h) { for (const [k, l] of Object.entries(HLIST)) if (h[k] && !S.lists[l].includes(h[k])) S.lists[l].push(h[k]); }
+function remember(h) { for (const [k, l] of Object.entries(HLIST)) if (h[k] && !S.lists[l].includes(h[k])) { S.lists[l].push(h[k]); (S.tmp[l] = S.tmp[l] || []).push(h[k]); } }
 const headInput = (task, k, v) => {
   if (k === 'date') return `<label class="f">일자<input type="date" data-h="date" value="${esc(v || today())}"></label>`;
   const need = TASKS[task].need.includes(k) ? ' *' : '', l = HLIST[k], scan = k === 'wo' || k === 'ref' || k === 'loc';
@@ -296,7 +304,10 @@ function photoSheet(task, shot) {
 function collect(task) {
   openCam({ title: TASKS[task].l, collect: task, onCode: (c, extra) => onScan(task, c, extra), onPhoto: s => photoSheet(task, s) });
 }
-const nextNo = () => { const p = (S.device ? S.device + '-' : '') + today().slice(2).replace(/-/g, '') + '-'; const m = Math.max(0, ...S.recs.filter(r => (r.no || '').startsWith(p)).map(r => +r.no.slice(p.length) || 0)); return p + pad(m + 1, 3); };
+// 일련번호는 따로 센다. 끝난 자료를 지우거나 기기 날짜가 뒤로 가도 같은 번호를 다시 쓰지 않는다
+const seqNo = (kind, prefix, w) => { const d = today().slice(2).replace(/-/g, ''); if (!(S.seq.d >= d)) S.seq = { d }; S.seq[kind] = (S.seq[kind] || 0) + 1; return `${S.did}-${S.seq.d}-${prefix}${pad(S.seq[kind], w)}`; };
+const nextNo = () => seqNo('r', '', 3), nextBatchNo = () => seqNo('b', 'B', 2);
+const shortNo = n => String(n || '').replace(/^[2-9A-Z]{5}-/, '');
 function onScan(task, code, extra) {
   const r = resolveCode(S.items, code);
   if (!r.item) { beep(false); return unknownSheet(task, code, r); }
@@ -344,12 +355,17 @@ function pickItem(title, cb, opt = {}) {
     if (opt.create) $('#pk-new', b).onclick = () => itemEdit(null, it => { sh.close(); cb(it); });
   });
 }
+// ERP로 나가는 열에 쓰이는 이름 중 아직 확인하지 않은 것 [칸, 목록, 값]
+const tmpNames = r => { const used = mapOf(r.task).map(c => c[1]); return Object.entries(HLIST).filter(([k, l]) => r.h[k] && used.includes(k) && (S.tmp[l] || []).includes(r.h[k])).map(([k, l]) => [k, l, r.h[k]]); };
 function issues(r) {
   const it = I(r.itemId), T = TASKS[r.task], stop = [], warn = [];
   if (!it) stop.push('품목 미확인');
   if (!(num(r.qty) > 0 || (T.bad && num(r.bad) > 0) || (T.zero && r.qty !== '' && num(r.qty) === 0))) stop.push('수량 없음');
   if (it && it.lot && !r.lot) warn.push('LOT 없음');
   for (const k of T.need) if (!r.h[k]) warn.push(HF[k] + ' 없음');
+  if (it && !it.code) warn.push('품번 없음');
+  if (num(r.qty) >= 1e7 || num(r.bad) >= 1e7) warn.push('수량이 너무 큼'); // 수량 칸에 바코드가 찍힌 경우
+  for (const [k, l] of tmpNames(r)) warn.push(`${HF[k]} 이름 확인`);
   return { stop, warn, all: [...stop, ...warn] };
 }
 // d: 새 자료(task, itemId, qty, lot, raw, blob …) 또는 기존 자료(rec)
@@ -359,7 +375,7 @@ function entrySheet(d) {
   const v = rec || { qty: d.qty || '', bad: '', lot: d.lot || '', memo: '' };
   const cur = { qty: v.qty, bad: v.bad || '', lot: v.lot, memo: v.memo };
   const extra = (d.extra || []).filter(x => !resolveCode(S.items, x).item);
-  const sh = openSheet(rec ? `${T.l} ${rec.no}` : T.l, (b, sh) => {
+  const sh = openSheet(rec ? `${T.l} ${shortNo(rec.no)}` : T.l, (b, sh) => {
     const it = I(itemId), ref = it && refsOf(it.id)[0];
     b.innerHTML = `${locked ? `<div class="warnbox">이미 전송 묶음에 들어간 자료라 고칠 수 없습니다. 고치려면 ERP 전송 메뉴에서 묶음을 되돌리세요.</div>` : ''}
       <button class="itembox ${it ? '' : 'none'}" id="e-item">${photoUrl || ref ? `<img src="${photoUrl || ref.thumb}" alt="">` : ''}<span class="main"><b>${it ? esc(it.name) : '품목 미확인 — 눌러서 고르기'}</b><small>${it ? esc([it.code, it.spec].filter(Boolean).join(' · ')) : ''}</small>${(rec ? rec.raw : d.raw) ? `<small>코드 ${esc(rec ? rec.raw : d.raw)}</small>` : ''}</span></button>
@@ -421,34 +437,64 @@ function mergeRecs(recs) { // 같은 품목·LOT·작업 조건끼리 수량을 
   const m = new Map();
   for (const r of recs) {
     const k = JSON.stringify([r.itemId, r.lot, r.h]), x = m.get(k);
-    if (!x) m.set(k, { ...r }); else { x.qty = num(x.qty + r.qty); x.bad = num(x.bad + r.bad); if (r.memo && !(x.memo || '').split(' / ').includes(r.memo)) x.memo = [x.memo, r.memo].filter(Boolean).join(' / '); }
+    if (!x) m.set(k, { ...r, nos: [r.no] }); else { x.nos.push(r.no); x.qty = num(x.qty + r.qty); x.bad = num(x.bad + r.bad); if (r.memo && !(x.memo || '').split(' / ').includes(r.memo)) x.memo = [x.memo, r.memo].filter(Boolean).join(' / '); }
   }
   return [...m.values()];
 }
-function tableOf(task, recs, merge) { const m = mapOf(task), rs = merge ? mergeRecs(recs) : recs; return { head: m.map(c => c[0]), rows: rs.map(r => m.map(c => cell(r, c[1]))) }; }
+function tableOf(task, recs, merge) { const m = mapOf(task), rs = merge ? mergeRecs(recs) : recs; return { head: m.map(c => c[0]), rows: rs.map(r => m.map(c => c[1] === 'fix' ? c[3] : cell(r, c[1]))) }; }
 const batchRecs = b => b.ids.map(id => S.recs.find(r => r.id === id)).filter(Boolean);
-const batchTable = b => tableOf(b.task, batchRecs(b), b.merge);
+const batchTable = b => b.table || tableOf(b.task, batchRecs(b), b.merge); // 만든 뒤 품목이나 열을 고쳐도 묶음 내용은 바뀌지 않는다
+
+// ---------- 중계 PC 자동입력용 자료 (형식 설명: RELAY.md) ----------
+// 한 문서(doc) = ERP 화면에서 '신규 → 입력 → 저장' 한 번. 머리 칸 값이 같은 자료끼리 묶는다.
+const clean = v => typeof v === 'number' ? v : String(v ?? '').normalize('NFC').replace(/[\u0000-\u001f\u007f\u200b-\u200d\ufeff]+/g, ' ').replace(/\u00a0/g, ' ').trim();
+function buildDocs(no, task, recs, merge) {
+  const cols = mapOf(task).map(([label, field, role, fix]) => ({ label: clean(label), field, type: FTYPE[field] || 'text', role, fix }));
+  if (!cols.some(c => c.field === 'code')) cols.filter(c => c.field === 'name').forEach(c => { c.role = 'r'; }); // 품번 열이 없으면 품명으로 찾아 넣는다
+  const val = (c, r) => clean(c.field === 'fix' ? c.fix : cell(r, c.field)), hc = cols.filter(c => c.role === 'h' && c.field !== 'blank'), rc = cols.filter(c => c.role !== 'h'), g = new Map();
+  for (const r of recs) { const k = JSON.stringify(hc.map(c => val(c, r))); g.has(k) ? g.get(k).push(r) : g.set(k, [r]); }
+  return [...g.values()].map((rs, n) => {
+    const docId = `${no}-${n + 1}`, ls = merge ? mergeRecs(rs) : rs.map(r => ({ ...r, nos: [r.no] })), codes = {}, sum = f => num(rs.reduce((a, r) => a + num(r[f]), 0));
+    for (const c of cols) { const l = HLIST[c.field]; if (l) for (const r of rs) { const v = r.h[c.field], x = v && S.codes[l] && S.codes[l][v]; if (x) (codes[c.field] = codes[c.field] || {})[clean(v)] = x; } }
+    const ts = rs.map(r => r.ts);
+    return {
+      docId, task, taskName: TASKS[task].l, screen: S.screens[task] || '',
+      head: hc.map(c => ({ label: c.label, field: c.field, type: c.type, value: val(c, rs[0]) })),
+      columns: rc.map(c => ({ label: c.label, field: c.field, type: c.type, role: c.role === 'c' ? 'check' : 'input' })),
+      rows: ls.map(r => rc.map(c => c.field === 'memo' ? [val(c, r), `[${docId}]`].filter(Boolean).join(' ') : val(c, r))), // 비고에 전송번호를 남겨 ERP에서 중복을 찾을 수 있게 한다
+      sources: ls.map(r => r.nos), codes, check: { rows: ls.length, qty: sum('qty'), bad: sum('bad') },
+      by: { device: S.did, name: clean(S.device) }, captured: { from: new Date(Math.min(...ts)).toISOString(), to: new Date(Math.max(...ts)).toISOString() }
+    };
+  });
+}
+const relayFile = b => JSON.stringify({ format: 'field-capture', version: 1, batch: b.no, createdAt: new Date(b.ts).toISOString(), docs: b.docs }, null, 1);
 const preview = (t, n = 5) => `<div class="tblw"><table><tr>${t.head.map(h => `<th>${esc(h) || '&nbsp;'}</th>`).join('')}</tr>${t.rows.slice(0, n).map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table></div>${t.rows.length > n ? `<p class="note" style="margin:-4px 2px 10px">외 ${t.rows.length - n}줄</p>` : ''}`;
 function makeBatch(task) {
-  let merge = task !== 'prod';
+  let merge = task !== 'prod', loose = false; // loose: 확인할 것이 남은 자료도 사람이 직접 입력할 목적으로 포함
   openSheet(`${TASKS[task].l} 보내기`, (b, sh) => {
     const all = S.recs.filter(r => r.status === 'new' && r.task === task), chk = all.map(r => ({ r, i: issues(r) }));
-    const ok = chk.filter(x => !x.i.stop.length).map(x => x.r), stop = chk.filter(x => x.i.stop.length), warn = chk.filter(x => !x.i.stop.length && x.i.warn.length);
+    const stop = chk.filter(x => x.i.stop.length), warn = chk.filter(x => !x.i.stop.length && x.i.warn.length), ok = chk.filter(x => !x.i.stop.length && (loose || !x.i.warn.length)).map(x => x.r);
+    const names = [...new Map(all.flatMap(tmpNames).map(([k, l, v]) => [l + v, [l, v]])).values()], docs = ok.length ? buildDocs('', task, ok, merge) : [];
     const line = x => `<button class="row" data-e="${x.r.id}"><span class="main"><b>${esc(I(x.r.itemId)?.name || x.r.raw || '품목 미확인')}</b><small class="w">${esc(x.i.all.join(', '))}</small></span><span class="amt">${qf(x.r.qty)}</span></button>`;
     b.innerHTML = `${stop.length ? `<h3 style="margin-top:0">⛔ 채워야 보낼 수 있음 (${stop.length})</h3><div class="list">${stop.map(line).join('')}</div><p class="note">이 자료는 이번 묶음에서 빠지고 대기 상태로 남습니다.</p>` : ''}
-      ${warn.length ? `<h3 ${stop.length ? '' : 'style="margin-top:0"'}>⚠ 확인해 보세요 (${warn.length})</h3><div class="list">${warn.slice(0, 20).map(line).join('')}</div>` : ''}
+      ${names.length ? `<h3 ${stop.length ? '' : 'style="margin-top:0"'}>새로 적은 이름 (${names.length})</h3><p class="note" style="margin:0 2px 8px">ERP에 등록된 이름과 한 글자도 다르지 않은지 확인하고 눌러 주세요. 틀렸다면 아래 자료를 열어 고치세요.</p><div class="chips" style="flex-wrap:wrap">${names.map(([l, v]) => `<button data-nm="${l}" data-v="${esc(v)}">${LISTS[l]} · ${esc(v)} ✔</button>`).join('')}</div>` : ''}
+      ${warn.length ? `<h3 ${stop.length || names.length ? '' : 'style="margin-top:0"'}>⚠ 확인이 필요함 (${warn.length})</h3><div class="list">${warn.slice(0, 20).map(line).join('')}</div>
+      <label class="chk"><input type="checkbox" id="b-l" ${loose ? 'checked' : ''}>이대로 포함하기 (사람이 직접 입력할 때만)</label>` : ''}
       ${ok.length ? `<h3>ERP에 들어갈 모양</h3>${preview(tableOf(task, ok, merge))}
+      <p class="note" style="margin:-4px 2px 8px">${docs[0].head.map(x => esc(x.label)).join('·') || '머리 칸'} 값이 같은 것끼리 나눠 ERP에 <b>${docs.length}번</b> 저장합니다.</p>
       <label class="chk"><input type="checkbox" id="b-m" ${merge ? 'checked' : ''}>같은 품목·LOT는 한 줄로 합치기</label>
       <div class="btns"><button class="btn small" id="b-map">열 순서 바꾸기</button></div>
       <div class="btns"><button class="btn primary" id="b-go">${ok.length}건을 전송 묶음으로 만들기</button></div>` : empty('보낼 수 있는 자료가 없습니다')}`;
     $$('[data-e]', b).forEach(x => x.onclick = () => entrySheet({ rec: S.recs.find(r => r.id === x.dataset.e) }));
     sh.el._refresh = () => sh.draw();
+    $$('[data-nm]', b).forEach(x => x.onclick = () => { const l = x.dataset.nm, v = x.dataset.v; if (!confirm(`ERP에 '${v}'(으)로 똑같이 등록되어 있나요?`)) return; S.tmp[l] = S.tmp[l].filter(y => y !== v); save(); render(); });
+    if (warn.length) $('#b-l', b).onchange = e => { loose = e.target.checked; sh.draw(); };
     if (!ok.length) return;
     $('#b-m', b).onchange = e => { merge = e.target.checked; sh.draw(); };
     $('#b-map', b).onclick = () => mapSheet(task, () => sh.draw());
     $('#b-go', b).onclick = () => {
-      const p = 'B' + today().slice(2).replace(/-/g, '') + '-', n = Math.max(0, ...S.batches.filter(x => x.no.startsWith(p)).map(x => +x.no.slice(p.length))) + 1;
-      const bt = { id: uid(), no: p + pad(n), task, ts: Date.now(), merge, ids: ok.map(r => r.id), status: 'sent' };
+      const no = nextBatchNo(), auto = !ok.some(r => issues(r).warn.length); // 확인할 것이 남아 있으면 자동입력용 자료는 만들지 않는다
+      const bt = { id: uid(), no, task, ts: Date.now(), merge, ids: ok.map(r => r.id), status: 'sent', table: tableOf(task, ok, merge), docs: auto ? buildDocs(no, task, ok, merge) : null };
       ok.forEach(r => { r.status = 'sent'; r.batch = bt.id; }); S.batches.push(bt); save(); sh.close(); render(); batchSheet(bt.id);
     };
   });
@@ -466,7 +512,7 @@ async function shareBatch(b) {
 }
 function batchSheet(id) {
   const B = S.batches.find(x => x.id === id); if (!B) return;
-  openSheet(`${TASKS[B.task].l} ${B.no}`, (b, sh) => {
+  openSheet(`${TASKS[B.task].l} ${shortNo(B.no)}`, (b, sh) => {
     const t = batchTable(B), done = B.status === 'done';
     b.innerHTML = `${done ? `<div class="box" style="margin-bottom:12px"><b class="st-done">✔ ERP 입력 완료</b> <span class="lbl">${ymd(new Date(B.doneTs))} ${hm(B.doneTs)}</span></div>` : ''}
       ${preview(t, 8)}
@@ -474,6 +520,8 @@ function batchSheet(id) {
       <div class="btns" style="margin-top:0"><button class="btn primary" id="x-xl">엑셀 저장</button><button class="btn" id="x-sh">공유 (카톡·메일)</button></div>
       <div class="btns"><button class="btn" id="x-cp">복사 (ERP 표에 붙여넣기용)</button></div>
       <p class="note">복사는 제목 줄 없이 자료만 담습니다. ERP를 쓰는 PC에서는 엑셀 파일을 열어 자료 줄만 복사해 붙여넣으면 됩니다.</p>
+      <h3>중계 PC 자동입력용</h3>${B.docs ? `<div class="list">${B.docs.map(d => `<div class="row"><span class="main"><b>${esc(d.head.map(x => x.value).filter(Boolean).join(' · ') || d.taskName)}</b><small>${esc(shortNo(d.docId))} · ${d.check.rows}줄</small></span><span class="amt">${qf(d.check.qty)}${d.check.bad ? `<small>불량 ${qf(d.check.bad)}</small>` : ''}</span></div>`).join('')}</div>
+      <div class="btns"><button class="btn" id="x-js">자동입력 파일 저장 (저장 ${B.docs.length}번 분량)</button></div>` : '<div class="warnbox">확인이 필요한 자료가 들어 있거나 이전 버전에서 만든 묶음이라 자동입력용 파일은 만들 수 없습니다. 묶음을 되돌려 다시 만들어 주세요.</div>'}
       <h3>2. ERP에 넣은 뒤</h3>`}
       <div class="btns" style="margin-top:0"><button class="btn" id="x-un">${done ? '완료 취소' : '묶음 되돌리기'}</button>${done ? '<button class="btn" id="x-xl">엑셀 다시 받기</button>' : '<button class="btn green" id="x-ok">ERP 입력 완료</button>'}</div>
       ${done ? '' : '<p class="note">완료로 표시할 때까지 이 묶음은 ‘전송 중’으로 남습니다. 되돌리면 자료가 다시 대기 상태가 되어 고칠 수 있습니다.</p>'}`;
@@ -481,6 +529,7 @@ function batchSheet(id) {
     f('#x-xl').onclick = () => { download(fileName(B, 'xlsx'), batchXlsx(B)); toast('엑셀 파일을 저장했습니다'); };
     if (!done) {
       f('#x-sh').onclick = () => shareBatch(B);
+      if (B.docs) f('#x-js').onclick = () => { download(fileName(B, 'json'), new Blob([relayFile(B)], { type: 'application/json' })); toast('자동입력 파일을 저장했습니다'); };
       f('#x-cp').onclick = async () => { try { await navigator.clipboard.writeText(batchTsv(B)); toast(`${t.rows.length}줄을 복사했습니다`); } catch (e) { toast('복사하지 못했습니다. 엑셀 저장을 이용하세요'); } };
       f('#x-ok').onclick = () => { if (!confirm(`${t.rows.length}줄을 ERP에 모두 입력하고 저장까지 확인하셨나요?`)) return; B.status = 'done'; B.doneTs = Date.now(); batchRecs(B).forEach(r => r.status = 'done'); save(); sh.close(); render(); toast('완료로 표시했습니다'); };
     }
@@ -492,26 +541,35 @@ function batchSheet(id) {
   });
 }
 function mapSheet(task, onDone) {
-  let m = mapOf(task).map(c => [...c]);
+  let m = mapOf(task), scr = S.screens[task] || '';
   openSheet(`${TASKS[task].l} 열 순서`, (b, sh) => {
-    b.innerHTML = `<p class="note" style="margin:0 2px 10px">ERP 입력 화면의 열 순서와 똑같이 맞추면 그대로 붙여넣을 수 있습니다. ERP에만 있는 열은 ‘(빈 열)’로 두세요.</p>
+    b.innerHTML = `<p class="note" style="margin:0 2px 10px">ERP 입력 화면의 열 순서와 똑같이 맞추면 그대로 붙여넣을 수 있습니다. ERP에만 있는 열은 ‘(빈 열)’, 늘 같은 값은 ‘고정값’으로 두세요.</p>
+      <label class="f">ERP 화면 이름 (자동입력 때 열 화면)<input id="mp-s" value="${esc(scr)}" placeholder="예: 작업실적입력"></label>
+      <p class="note" style="margin:0 2px 10px">가운데 단추: <b>머리</b> 화면 위쪽에 한 번 입력 · <b>표</b> 줄마다 입력 · <b>확인</b> ERP가 저절로 채운 값과 비교만</p>
       <details style="margin-bottom:12px"><summary class="lbl" style="padding:6px 2px;font-size:14px;color:var(--pri)">ERP 제목 줄을 붙여넣어 자동으로 맞추기</summary><label class="f" style="margin-top:8px">ERP 화면을 엑셀로 내보낸 뒤 제목 줄을 복사해 붙여넣으세요<textarea id="mp-t" rows="3"></textarea></label><button class="btn small" id="mp-auto" style="width:100%">이 순서로 맞추기</button></details>
-      <div id="mp-l">${m.map((c, i) => `<div class="col"><input data-i="${i}" value="${esc(c[0])}" placeholder="ERP 열 이름"><select data-i="${i}">${Object.entries(FIELDS).map(([k, l]) => `<option value="${k}" ${k === c[1] ? 'selected' : ''}>${l}</option>`).join('')}</select><button data-up="${i}" aria-label="위로">↑</button><button data-dn="${i}" aria-label="아래로">↓</button><button data-rm="${i}" aria-label="삭제">✕</button></div>`).join('')}</div>
+      <div id="mp-l">${m.map((c, i) => `<div class="col"><input data-i="${i}" value="${esc(c[0])}" placeholder="ERP 열 이름"><select data-i="${i}">${Object.entries(FIELDS).map(([k, l]) => `<option value="${k}" ${k === c[1] ? 'selected' : ''}>${l}</option>`).join('')}</select><button data-ro="${i}" class="ro ro-${c[2]}" aria-label="쓰임 바꾸기">${ROLES[c[2]]}</button><button data-up="${i}" aria-label="위로">↑</button><button data-rm="${i}" aria-label="삭제">✕</button></div>${c[1] === 'fix' ? `<div class="col"><input data-fx="${i}" value="${esc(c[3])}" placeholder="↑ 늘 넣을 값 (예: 본사)" style="border-style:dashed"></div>` : ''}`).join('')}</div>
       <div class="btns"><button class="btn small" id="mp-add">+ 열 추가</button><button class="btn small" id="mp-def">기본값으로</button></div>
       <div class="btns"><button class="btn primary" id="mp-ok">저장</button></div>`;
     const f = s => $(s, b), sw = (i, j) => { if (j >= 0 && j < m.length) { [m[i], m[j]] = [m[j], m[i]]; sh.draw(); } };
-    $$('.col input', b).forEach(x => x.oninput = () => { m[+x.dataset.i][0] = x.value; });
-    $$('.col select', b).forEach(x => x.onchange = () => { m[+x.dataset.i][1] = x.value; });
+    f('#mp-s').oninput = e => { scr = e.target.value; };
+    $$('.col input[data-i]', b).forEach(x => x.oninput = () => { m[+x.dataset.i][0] = x.value; });
+    $$('[data-fx]', b).forEach(x => x.oninput = () => { m[+x.dataset.fx][3] = x.value; });
+    $$('.col select', b).forEach(x => x.onchange = () => { const c = m[+x.dataset.i]; c[1] = x.value; c[2] = defRole(task, x.value); sh.draw(); });
+    $$('[data-ro]', b).forEach(x => x.onclick = () => { const c = m[+x.dataset.ro]; c[2] = { r: 'h', h: 'c', c: 'r' }[c[2]]; sh.draw(); });
     $$('[data-up]', b).forEach(x => x.onclick = () => sw(+x.dataset.up, +x.dataset.up - 1));
-    $$('[data-dn]', b).forEach(x => x.onclick = () => sw(+x.dataset.dn, +x.dataset.dn + 1));
     $$('[data-rm]', b).forEach(x => x.onclick = () => { m.splice(+x.dataset.rm, 1); sh.draw(); });
     f('#mp-auto').onclick = () => {
       const t = f('#mp-t').value.replace(/[\r\n]+$/, ''); if (!t.trim()) return toast('제목 줄을 붙여넣으세요');
-      m = t.split(/\t|\n|,/).map(x => x.trim()).map(x => [x, guessField(x)]); const n = m.filter(c => c[1] === 'blank').length; sh.draw(); toast(`${m.length}개 열을 만들었습니다${n ? ` (빈 열 ${n}개 확인)` : ''}`, 3000);
+      m = t.split(/\t|\n|,/).map(x => x.trim()).map(x => { const k = guessField(x); return [x, k, defRole(task, k), '']; }); const n = m.filter(c => c[1] === 'blank').length; sh.draw(); toast(`${m.length}개 열을 만들었습니다${n ? ` (빈 열 ${n}개 확인)` : ''}`, 3000);
     };
-    f('#mp-add').onclick = () => { m.push(['', 'blank']); sh.draw(); };
-    f('#mp-def').onclick = () => { m = DEFMAP[task].map(c => [...c]); sh.draw(); };
-    f('#mp-ok').onclick = () => { if (!m.length) return toast('열이 하나 이상 필요합니다'); S.maps[task] = m; save(); sh.close(); toast('열 순서를 저장했습니다'); if (onDone) onDone(); };
+    f('#mp-add').onclick = () => { m.push(['', 'blank', 'r', '']); sh.draw(); };
+    f('#mp-def').onclick = () => { m = DEFMAP[task].map(([l, k]) => [l, k, defRole(task, k), '']); sh.draw(); };
+    f('#mp-ok').onclick = () => {
+      if (!m.length) return toast('열이 하나 이상 필요합니다');
+      if (m.some(c => c[1] === 'fix' && !c[3].trim())) return toast('고정값이 빈 열이 있습니다');
+      S.maps[task] = m; S.screens[task] = scr.trim(); save(); sh.close(); if (onDone) onDone();
+      toast(S.batches.some(x => x.task === task && x.status === 'sent') ? '저장했습니다. 이미 만든 묶음에는 적용되지 않으니, 되돌린 뒤 다시 만드세요' : '열 순서를 저장했습니다', 3500);
+    };
   });
 }
 
@@ -606,8 +664,8 @@ async function labelSheet() {
 }
 function listsSheet() {
   openSheet('선택 목록 관리', (b, sh) => {
-    b.innerHTML = `<p class="note" style="margin:0 2px 12px">한 줄에 하나씩 적거나 엑셀에서 열을 복사해 붙여넣으세요. ERP에 등록된 이름과 똑같아야 합니다. 작업 중에 새로 적은 값은 자동으로 추가됩니다.</p>${Object.entries(LISTS).map(([k, l]) => `<label class="f">${l} (${S.lists[k].length})<textarea data-l="${k}" rows="3">${esc(S.lists[k].join('\n'))}</textarea></label>`).join('')}<div class="btns"><button class="btn primary" id="l-ok">저장</button></div>`;
-    $('#l-ok', b).onclick = () => { $$('[data-l]', b).forEach(t => { S.lists[t.dataset.l] = [...new Set(t.value.split(/[\r\n]+/).map(x => x.split('\t')[0].trim()).filter(Boolean))]; }); save(); sh.close(); render(); toast('목록을 저장했습니다'); };
+    b.innerHTML = `<p class="note" style="margin:0 2px 12px">한 줄에 하나씩 적거나 엑셀에서 열을 복사해 붙여넣으세요. ERP에 등록된 이름과 똑같아야 합니다. ERP 번호가 있으면 이름 옆 열에 함께 붙여넣으세요(이름, 번호 순서). 이름이 비슷한 거래처가 있어도 번호로 정확히 찾습니다.</p>${Object.entries(LISTS).map(([k, l]) => `<label class="f">${l} (${S.lists[k].length})${(S.tmp[k] || []).length ? ` <b class="low">· 현장에서 새로 적은 이름 ${S.tmp[k].length}개: ${esc(S.tmp[k].join(', '))}</b>` : ''}<textarea data-l="${k}" rows="3">${esc(S.lists[k].map(v => S.codes[k] && S.codes[k][v] ? v + '\t' + S.codes[k][v] : v).join('\n'))}</textarea></label>`).join('')}<p class="note" style="margin:0 2px 10px">저장하면 여기 있는 이름을 모두 ERP와 같은 것으로 확인한 것으로 봅니다.</p><div class="btns"><button class="btn primary" id="l-ok">저장</button></div>`;
+    $('#l-ok', b).onclick = () => { $$('[data-l]', b).forEach(t => { const k = t.dataset.l, rows = t.value.split(/[\r\n]+/).map(x => x.split('\t').map(y => y.trim())).filter(x => x[0]); S.lists[k] = [...new Set(rows.map(x => x[0]))]; S.codes[k] = Object.fromEntries(rows.filter(x => x[1]).map(x => [x[0], x[1]])); }); S.tmp = {}; save(); sh.close(); render(); toast('목록을 저장했습니다'); };
   });
 }
 
@@ -651,7 +709,7 @@ const VIEWS = {
   },
   more() {
     const dn = S.recs.filter(r => r.status === 'done').length;
-    return `<h3 style="margin-top:4px">이 기기</h3><div class="box"><label class="f" style="margin:0">기기·담당자 구분 (수집번호 앞에 붙음)<input id="dev" value="${esc(S.device)}" placeholder="예: A, 1호기" maxlength="8"></label></div>
+    return `<h3 style="margin-top:4px">이 기기</h3><div class="box"><label class="f" style="margin:0">쓰는 사람 (자료마다 함께 기록됨)<input id="dev" value="${esc(S.device)}" placeholder="예: 생산1팀 김철수" maxlength="20"></label><p class="note">기기 번호 <b>${S.did}</b> · 여러 명이 써도 번호가 겹치지 않도록 이 기기에서 만든 모든 번호 앞에 붙습니다.</p></div>
       <h3>기준 자료</h3><div class="menu"><button data-act="import">ERP 품목 가져오기<span>${S.items.length}개 ›</span></button><button data-act="lists">창고·거래처·워크센터 목록<span>›</span></button></div>
       <h3>인식 기능</h3><div class="menu"><button data-act="prep">인터넷 없는 곳에서도 쓰게 미리 받기<span id="prep">약 18MB</span></button></div><p class="note">바코드와 사진은 모두 이 기기 안에서 인식합니다. 사진이 외부로 전송되지 않습니다.</p>
       <h3>자료 관리</h3><div class="menu"><button data-act="backup">백업 저장 (품목·바코드·학습 사진 포함)<span>›</span></button><button data-act="restore">백업에서 가져오기<span>›</span></button><button data-act="clean">ERP 입력이 끝난 자료 지우기<span>${dn}건</span></button><button data-act="sample">샘플 자료 넣기<span>›</span></button><button data-act="reset" class="low">전체 삭제<span>›</span></button></div>
@@ -671,8 +729,20 @@ const abToB64 = a => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLe
 const b64ToF32 = s => new Float32Array(Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer);
 async function restore(text) {
   const d = JSON.parse(text); if (d.app !== 'mcap' || !Array.isArray(d.state?.items)) throw new Error('이 앱의 백업 파일이 아닙니다');
-  const b = blank(); S = { ...b, ...d.state, lists: { ...b.lists, ...d.state.lists }, opt: { ...b.opt, ...d.state.opt } };
-  S.recs.forEach(r => { r.photo = false; });
+  const b = blank(), N = { ...b, ...d.state, lists: { ...b.lists, ...d.state.lists }, opt: { ...b.opt, ...d.state.opt } }, open = l => l.filter(r => r.status !== 'done').length;
+  N.recs.forEach(r => { r.photo = false; });
+  if (d.state.did === S.did) { // 같은 기기: 백업한 때로 되돌린다
+    if (open(S.recs) && !confirm('이 기기의 자료가 백업 내용으로 바뀝니다. 아직 ERP에 보내지 않은 자료도 사라집니다. 계속할까요?')) return false;
+    if (S.seq.d >= (N.seq.d || '')) N.seq = S.seq.d === N.seq.d ? { d: S.seq.d, r: Math.max(S.seq.r || 0, N.seq.r || 0), b: Math.max(S.seq.b || 0, N.seq.b || 0) } : S.seq;
+  } else { // 다른 기기: 품목·목록·열 순서만 가져온다. 수집 자료까지 복사되면 두 기기에서 두 번 전송될 수 있다
+    const n = open(N.recs), take = n && confirm(`다른 기기에서 만든 백업입니다. 아직 ERP에 보내지 않은 자료 ${n}건도 이 기기로 옮길까요?\n\n휴대폰을 바꾸는 경우에만 '확인'을 누르세요. 다른 사람에게 품목만 나눠 주는 것이면 '취소'를 누르세요. 품목과 목록은 어느 쪽이든 가져옵니다.`);
+    const mine = S.items, to = {}; // 이 기기의 자료가 가리키는 품목을 새 품목으로 바꿔 연결한다
+    for (const r of S.recs) if (r.itemId && !to[r.itemId]) { const o = mine.find(i => i.id === r.itemId); let x = o && N.items.find(i => i.id === o.id || (o.code && normCode(i.code) === normCode(o.code))); if (o && !x) N.items.push(x = o); if (x) to[r.itemId] = x.id; }
+    S.recs.forEach(r => { r.itemId = to[r.itemId] || r.itemId; });
+    const add = (own, more) => take ? [...own, ...more.filter(r => !own.some(o => o.id === r.id))] : own;
+    Object.assign(N, { did: S.did, device: S.device, seq: S.seq, head: S.head, last: S.last, opt: S.opt, recs: add(S.recs, N.recs), batches: add(S.batches, N.batches) });
+  }
+  S = N;
   await idb('refs', 'readwrite', s => { s.clear(); for (const r of d.refs || []) s.put({ ...r, vec: b64ToF32(r.vec) }); }); await loadRefs(); save(); render();
 }
 function sample() {
@@ -693,7 +763,7 @@ const ACT = {
   camClose: () => camTop().close(), camHead: () => { const c = camTop(); if (c.collect) headSheet(c.collect); },
   prep: async () => { const e = $('#prep'); e.textContent = '받는 중…'; try { await Promise.all([detector(), embedder()]); toast('준비됐습니다'); if ($('#prep')) $('#prep').textContent = '준비됨 ✔'; } catch (x) { toast(x.message, 3500); if ($('#prep')) $('#prep').textContent = '다시 시도'; } },
   backup: () => { download(`현장입력_백업_${today()}.json`, new Blob([JSON.stringify({ app: 'mcap', state: S, refs: REFS.map(r => ({ ...r, vec: abToB64(r.vec) })) })], { type: 'application/json' })); toast('백업 파일을 저장했습니다'); },
-  restore: async () => { const [f] = await askFile('.json,application/json'); if (!f) return; if (S.recs.some(r => r.status !== 'done') && !confirm('이 기기의 자료가 백업 내용으로 바뀝니다. 아직 ERP에 보내지 않은 자료도 사라집니다. 계속할까요?')) return; try { await restore(await f.text()); toast('가져왔습니다'); } catch (e) { toast(e instanceof SyntaxError ? '백업 파일을 읽지 못했습니다' : e.message, 3500); } },
+  restore: async () => { const [f] = await askFile('.json,application/json'); if (!f) return; try { if (await restore(await f.text()) !== false) toast('가져왔습니다'); } catch (e) { toast(e instanceof SyntaxError ? '백업 파일을 읽지 못했습니다' : e.message, 3500); } },
   clean: async () => { const d = S.recs.filter(r => r.status === 'done'); if (!d.length) return toast('지울 자료가 없습니다'); if (!confirm(`ERP 입력 완료로 표시한 ${d.length}건과 첨부 사진을 이 기기에서 지울까요?`)) return; await idb('photos', 'readwrite', s => { d.forEach(r => s.delete(r.id)); }).catch(() => {}); S.recs = S.recs.filter(r => r.status !== 'done'); S.batches = S.batches.filter(b => b.status !== 'done'); save(); render(); toast('정리했습니다'); },
   reset: async () => { const n = S.recs.filter(r => r.status !== 'done').length; if (!confirm(`품목, 바코드 연결, 학습 사진, 수집 자료를 모두 지웁니다.${n ? `\nERP에 보내지 않은 자료 ${n}건도 사라집니다.` : ''}\n되돌릴 수 없습니다. 계속할까요?`)) return; S = blank(); await idb('refs', 'readwrite', s => { s.clear(); }); await idb('photos', 'readwrite', s => { s.clear(); }); REFS = []; save(); render(); toast('모두 지웠습니다'); }
 };

@@ -103,6 +103,9 @@ button.row:active{background:#f0f3fa}
 .col{display:flex;gap:6px;margin-bottom:6px}
 .col input,.col select{flex:1;min-width:0;padding:9px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:14px}
 .col button{flex:0 0 34px;border:1px solid var(--line);background:#fff;border-radius:8px;padding:0}
+.col .ro{flex:0 0 42px;font-size:12px;font-weight:700;color:var(--sub)}
+.col .ro-h{background:#e8eefc;color:var(--pri);border-color:#b9ccf5}
+.col .ro-c{background:#f1f2f5}
 .thumbs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .thumbs div{position:relative}
 .thumbs img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;display:block}
