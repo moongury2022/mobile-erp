@@ -1,7 +1,7 @@
 {
-  "name": "모바일 ERP",
-  "short_name": "모바일ERP",
-  "description": "입출고, 생산실적, 주문·출하, 창고 위치별 재고를 관리하는 물류 ERP",
+  "name": "ERP 현장입력",
+  "short_name": "현장입력",
+  "description": "현장에서 바코드·사진으로 자재와 제품을 수집해 ERP에 올리는 입력 보조 도구",
   "lang": "ko",
   "start_url": "./index.html",
   "scope": "./",
