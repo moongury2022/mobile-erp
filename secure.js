@@ -41,7 +41,7 @@ const Lock = {
   },
   async seal(b, key = Lock.key) { const iv = rnd(12); return { iv, ct: new Uint8Array(await SUB.encrypt({ name: 'AES-GCM', iv }, key, b)) }; },
   async open(o) { return SUB.decrypt({ name: 'AES-GCM', iv: o.iv }, Lock.key, o.ct); },
-  async write(json) { const o = await Lock.seal(enc8(json)); localStorage.setItem(KEYE, toB64(o.iv) + '.' + toB64(o.ct)); },
+  async write(json) { const o = await Lock.seal(enc8(json)); if (dead) throw new Error('다른 창에서 열었습니다'); localStorage.setItem(KEYE, toB64(o.iv) + '.' + toB64(o.ct)); },
   async read() { const [iv, ct] = localStorage.getItem(KEYE).split('.').map(unB64); return dec8(await Lock.open({ iv, ct })); },
   async wrap(pin, raw) { const salt = rnd(16), iv = rnd(12); return { salt: toB64(salt), iter: ITER, iv: toB64(iv), k: toB64(await SUB.encrypt({ name: 'AES-GCM', iv }, await Lock.kek(pin, salt, ITER), raw)), fails: 0, until: 0 }; },
   async unwrap(pin) { const m = Lock.meta(); return new Uint8Array(await SUB.decrypt({ name: 'AES-GCM', iv: unB64(m.iv) }, await Lock.kek(pin, unB64(m.salt), m.iter), unB64(m.k))); },
