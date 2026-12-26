@@ -90,7 +90,7 @@ function save() { // 잠금이 켜져 있으면 암호화해서 쓴 뒤에야 �
 // 키는 따로 둔다. 같은 저장소의 버전을 올리면 이전 버전이 다른 탭에 열려 있을 때 끝없이 기다리게 된다
 const _db = {}, STORES = { mcap: d => { d.createObjectStore('photos'); d.createObjectStore('refs', { keyPath: 'id' }); }, 'mcap-keys': d => { d.createObjectStore('keys'); } };
 const db = n => _db[n] || (_db[n] = new Promise((res, rej) => { const r = indexedDB.open(n); r.onupgradeneeded = () => STORES[n](r.result); r.onsuccess = () => res(r.result); r.onerror = () => { delete _db[n]; rej(r.error); }; }));
-const idb = async (store, mode, fn) => { const d = await db(store === 'keys' ? 'mcap-keys' : 'mcap'); return new Promise((res, rej) => { const t = d.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
+const idb = async (store, mode, fn) => { const d = await db(store === 'keys' ? 'mcap-keys' : 'mcap'); return new Promise((res, rej) => { const t = d.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onabort = t.onerror = () => rej(t.error || new Error('사진 또는 키 저장이 중단됐습니다.')); }); };
 let REFS = []; // {id,itemId,vec,thumb}
 const refsOf = id => REFS.filter(r => r.itemId === id);
 const loadRefs = async () => { const l = await idb('refs', 'readonly', s => s.getAll()).catch(() => []) || []; REFS = (await Promise.all(l.map(o => openRef(o).catch(() => null)))).filter(Boolean); };
@@ -457,15 +457,26 @@ function entrySheet(d) {
       if (!(qty > 0 || bad > 0 || (T.zero && qty === 0))) { f('#e-qty').focus(); return toast('수량을 입력하세요'); }
       const o = { itemId, qty: qty || 0, bad, lot: cur.lot.trim(), memo: cur.memo.trim(), h: cleanHead(task, { ...h, date: h.date || rec?.h.date }) }, old = rec && { ...rec };
       const btn = f('#e-save'), label = btn.textContent; btn.disabled = busy = true; btn.textContent = '저장 중…'; // 저장이 끝나기 전에 한 번 더 눌러도 두 건이 되지 않게
-      if (blob) { try { const p = await packBlob(blob); await idb('photos', 'readwrite', s => s.put(p, id)); o.photo = true; } catch (e) { toast('사진은 저장하지 못했습니다'); } }
+      let prior;
+      if (blob) { try { prior = await idb('photos', 'readonly', s => s.get(id)); const p = await packBlob(blob); await idb('photos', 'readwrite', s => s.put(p, id)); o.photo = true; } catch (e) { if (!confirm('사진을 저장하지 못했습니다. 사진은 빼고 자료만 저장할까요?')) { btn.disabled = busy = false; btn.textContent = label; return; } } }
       remember(o.h);
       if (rec) Object.assign(rec, o); else S.recs.push({ id, no: nextNo(), ts: Date.now(), task, raw: d.raw || '', via: d.via || 'manual', status: 'new', photo: false, ...o });
-      if (!await save()) { if (rec) Object.assign(rec, old); else S.recs = S.recs.filter(r => r.id !== id); btn.disabled = busy = false; btn.textContent = label; return; }
+      if (!await save()) {
+        if (rec) Object.assign(rec, old); else S.recs = S.recs.filter(r => r.id !== id);
+        if (o.photo && !dead) try { await idb('photos', 'readwrite', s => prior ? s.put(prior, id) : s.delete(id)); } catch (e) { toast('이전 사진을 복구하지 못했습니다. 전송 전에 사진을 확인하세요.', 5000); }
+        btn.disabled = busy = false; btn.textContent = label; return;
+      }
       sh.close(); render(); const n = S.recs.filter(r => r.status === 'new' && r.task === task).length;
       toast(rec ? '수정했습니다' : `✔ ${I(itemId)?.name || '품목 미확인'} ${qf(o.qty)} 저장`); camPaint(); if (camTop()?.collect === task) camMsg(`전송 대기 ${n}건 · 다음 바코드를 비춰 주세요`);
       if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
     };
-    if (rec) f('#e-del').onclick = () => { if (confirm('이 자료를 삭제할까요?')) { S.recs = S.recs.filter(r => r !== rec); idb('photos', 'readwrite', s => s.delete(rec.id)).catch(() => {}); save(); sh.close(); render(); toast('삭제했습니다'); } };
+    if (rec) f('#e-del').onclick = async () => {
+      if (busy || !confirm('이 자료를 삭제할까요?')) return;
+      const owner = S, recs = S.recs; busy = true; S.recs = recs.filter(r => r !== rec);
+      if (!await save()) { if (!dead && S === owner) S.recs = recs; busy = false; return; }
+      sh.close(); render();
+      try { await idb('photos', 'readwrite', s => s.delete(rec.id)); toast('삭제했습니다'); } catch (e) { toast('목록에서 지웠지만 사진을 지우지 못했습니다.', 4500); }
+    };
   }, () => { if (photoUrl) URL.revokeObjectURL(photoUrl); });
   if (blob) { photoUrl = URL.createObjectURL(blob); sh.draw(); }
   else if (rec && rec.photo) idb('photos', 'readonly', s => s.get(rec.id)).then(openBlob).then(p => { if (p && sh.el.isConnected) { keep(); photoUrl = URL.createObjectURL(p); sh.draw(); } }).catch(() => {});
@@ -608,10 +619,13 @@ function batchSheet(id) {
         sh.close(); render(); toast('완료로 표시했습니다');
       };
     }
-    f('#x-un').onclick = () => {
-      if (done) { B.status = 'sent'; delete B.doneTs; batchRecs(B).forEach(r => r.status = 'sent'); save(); render(); return sh.draw(); }
+    f('#x-un').onclick = async e => {
+      const btn = e.currentTarget, rs = batchRecs(B), owner = S, before = S.batches, mark = s => { B.status = s; rs.forEach(r => r.status = s); };
+      if (done) { const at = B.doneTs; btn.disabled = true; mark('sent'); delete B.doneTs; if (!await save()) { mark('done'); B.doneTs = at; btn.disabled = false; return; } render(); return sh.draw(); }
       if (!confirm('묶음을 풀고 자료를 대기 상태로 되돌릴까요?\nERP에 이미 입력했다면 두 번 들어갈 수 있으니 되돌리지 마세요.')) return;
-      batchRecs(B).forEach(r => { r.status = 'new'; delete r.batch; }); S.batches = S.batches.filter(x => x !== B); save(); sh.close(); render(); toast('대기 상태로 되돌렸습니다');
+      btn.disabled = true; rs.forEach(r => { r.status = 'new'; delete r.batch; }); S.batches = before.filter(x => x !== B);
+      if (!await save()) { if (!dead && S === owner) S.batches = before; rs.forEach(r => { r.status = 'sent'; r.batch = B.id; }); btn.disabled = false; return; }
+      sh.close(); render(); toast('대기 상태로 되돌렸습니다');
     };
   });
 }
@@ -958,14 +972,42 @@ async function restore(text) {
   // 나눠 받은 품목이 새로 고쳐지는 것은 묻지 않는다. 아직 보내지 않은 자료의 번호나 바코드 연결이 바뀔 때만 묻는다
   if (diff.length && !confirm(`이 기기와 백업이 서로 다릅니다. 백업대로 바꿀까요?\n\n${some3(diff)}\n\n바뀐 품번과 번호는 아직 ERP에 보내지 않은 자료에도 쓰입니다. 잘 모르면 '취소'를 누르세요.`)) return false;
   if (!same) for (const r of REFS) { const itemId = to[r.itemId] || r.itemId; if (!refs.some(x => x.id === r.id) && refs.filter(x => x.itemId === itemId).length < MAXREF) refs.push({ ...r, itemId }); }
-  const ids = new Set(own.map(r => r.id)), have = new Set(await idb('photos', 'readonly', s => s.getAllKeys()).catch(() => []));
+  const ids = new Set(own.map(r => r.id));
+  let have;
+  try { have = new Set(await idb('photos', 'readonly', s => s.getAllKeys())); }
+  catch (e) { throw new Error('사진 목록을 읽지 못해 가져오지 않았습니다. 다시 시도하세요.'); }
+  // 이전 휴대폰이 보낸 묶음의 자료를 이 휴대폰에서도 따로 다뤘으면 멈춘다. 그대로 합치면 남은 줄이 대기로 풀려 같은 수량이 두 번 들어간다
+  const mine = new Map(own.map(r => [r.id, r])), twice = take && !same && N.batches.find(b => b.ids.some(i => mine.has(i)) && b.ids.some(i => mine.get(i)?.batch !== b.id));
+  if (twice) { alert(`두 휴대폰에서 같은 자료를 따로 다뤄서 가져오지 않았습니다. 그대로 합치면 ERP에 두 번 들어갈 수 있습니다.\n\n이전 휴대폰에서 보낸 묶음: ${shortNo(twice.no)}\n이 휴대폰에도 있는 자료:\n${some3(twice.ids.filter(i => mine.has(i)).map(i => shortNo(mine.get(i).no)))}\n\nERP에 들어갔는지 확인하세요. 들어갔으면 이 휴대폰에서 그 자료를 지우고, 아니면 이전 휴대폰에서 묶음을 되돌려 새로 백업한 뒤 다시 가져오세요.`); return false; }
   N.batches = [...O.batches.filter(b => own.some(r => r.batch === b.id)), ...(take ? N.batches.filter(b => !b.ids.some(i => ids.has(i))) : [])];
   N.recs = [...own.map(r => ({ ...r, itemId: to[r.itemId] || r.itemId })), ...(take ? N.recs.filter(r => !ids.has(r.id)) : [])];
   N.recs.forEach(r => { r.photo = have.has(r.id); if (r.status !== 'new' && !N.batches.some(b => b.id === r.batch)) { r.status = 'new'; delete r.batch; } });
   Object.assign(N, { relay: O.relay, group: O.group || N.group, demo: false });
-  S = N; if (!await save()) { if (!dead) S = O; return false; }
-  const packed = await Promise.all(refs.map(r => packRef(r))); await idb('refs', 'readwrite', s => { s.clear(); packed.forEach(p => s.put(p)); }); REFS = refs;
-  N.recs.forEach(r => have.delete(r.id)); await idb('photos', 'readwrite', s => { have.forEach(k => s.delete(k)); }).catch(() => {}); // 가리키는 자료가 없어진 사진
+  const packed = await Promise.all(refs.map(r => packRef(r)));
+  await writing;
+  if (dead || locked() || S !== O) return false;
+  const key = Lock.on() ? KEYE : KEY, previous = localStorage.getItem(key);
+  S = N; if (!await save()) { if (S === N) S = O; return false; }
+  const written = localStorage.getItem(key);
+  try {
+    await idb('refs', 'readwrite', s => {
+      try { s.clear(); packed.forEach(p => s.put(p)); }
+      catch (e) { s.transaction.abort(); throw e; }
+    });
+  } catch (e) {
+    // 잠금 자료는 복호화하지 않고 기존 저장값 그대로 돌린다.
+    if (dead || locked() || S !== N || localStorage.getItem(key) !== written)
+      throw new Error('학습 사진을 저장하지 못했습니다. 자료가 바뀌어 복원을 되돌릴 수 없습니다.');
+    try { if (previous === null) localStorage.removeItem(key); else localStorage.setItem(key, previous); }
+    catch (err) { throw new Error('학습 사진 저장과 자료 되돌리기가 실패했습니다. 전송 전에 자료를 확인하세요.'); }
+    S = O;
+    throw new Error('학습 사진을 저장하지 못해 이전 자료로 되돌렸습니다.');
+  }
+  if (dead || locked() || S !== N) return false;
+  REFS = refs;
+  N.recs.forEach(r => have.delete(r.id));
+  try { await idb('photos', 'readwrite', s => { have.forEach(k => s.delete(k)); }); }
+  catch (e) { render(); throw new Error('가져왔지만 쓰지 않는 사진을 정리하지 못했습니다.'); }
   render();
 }
 // 샘플은 실제 자료와 섞이지 않게 빈 상태에서만 넣는다. demo 표시가 있는 동안에는 중계 PC로 보내지 않고 백업도 하지 않는다
@@ -997,7 +1039,19 @@ const ACT = {
   prep: async () => { const e = $('#prep'); e.textContent = '받는 중…'; try { await Promise.all([detector(), embedder(), verified(...LIB.bar), verified(...LIB.barW)]); toast('준비됐습니다'); if ($('#prep')) $('#prep').textContent = '준비됨 ✔'; } catch (x) { toast(x.message, 3500); if ($('#prep')) $('#prep').textContent = '다시 시도'; } },
   backup: () => S.demo ? toast('샘플은 백업할 수 없습니다. 먼저 샘플을 지우세요', 3000) : backupSheet(), lock: () => lockSheet(), relay: relaySheet,
   restore: async () => { const [f] = await askFile('.json,application/json'); if (!f) return; try { let t = await f.text(); const o = JSON.parse(t); if (o.app === 'mcap-enc') { const pw = await askPw(); if (!pw) return; t = await openBackup(o, pw); } if (await noDemo() && await restore(t) !== false) toast('가져왔습니다'); } catch (e) { toast(e instanceof SyntaxError ? '백업 파일을 읽지 못했습니다' : e.message, 3500); } },
-  clean: async () => { const d = S.recs.filter(r => r.status === 'done'); if (!d.length) return toast('지울 자료가 없습니다'); if (!confirm(`ERP 입력 완료로 표시한 ${d.length}건과 첨부 사진을 이 기기에서 지울까요?`)) return; await idb('photos', 'readwrite', s => { d.forEach(r => s.delete(r.id)); }).catch(() => {}); S.recs = S.recs.filter(r => r.status !== 'done'); S.batches = S.batches.filter(b => b.status !== 'done'); save(); render(); toast('정리했습니다'); },
+  clean: async () => {
+    const d = S.recs.filter(r => r.status === 'done'); if (!d.length) return toast('지울 자료가 없습니다'); if (!confirm(`ERP 입력 완료로 표시한 ${d.length}건과 첨부 사진을 이 기기에서 지울까요?`)) return;
+    const current = S, {recs, batches} = S;
+    S.recs = recs.filter(r => r.status !== 'done'); S.batches = batches.filter(b => b.status !== 'done');
+    if (!await save()) {
+      if (!dead && !locked() && S === current) Object.assign(S, {recs, batches});
+      return;
+    }
+    render();
+    try { await idb('photos', 'readwrite', s => { d.forEach(r => s.delete(r.id)); }); }
+    catch (e) { return toast('목록은 정리했지만 사진을 지우지 못했습니다.', 4500); }
+    toast('정리했습니다');
+  },
   reset: async () => { const n = S.recs.filter(r => r.status !== 'done').length; if (!confirm(`품목, 바코드 연결, 학습 사진, 수집 자료를 모두 지웁니다.${n ? `\nERP에 보내지 않은 자료 ${n}건도 사라집니다.` : ''}\n되돌릴 수 없습니다. 계속할까요?`)) return; await wipeAll(); save(); render(); toast('모두 지웠습니다'); }
 };
 document.addEventListener('click', e => { const a = e.target.closest('[data-act]'); if (a) ACT[a.dataset.act](a.dataset.k, a.dataset.id); });
