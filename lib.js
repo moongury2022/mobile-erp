@@ -146,7 +146,13 @@ async function readTableFile(file) {
   if (u[0] === 0x50 && u[1] === 0x4b) return (await readXlsx(buf)).filter(r => r.some(Boolean));
   if (u[0] === 0xd0 && u[1] === 0xcf) throw new Error('옛 형식(.xls)입니다. 엑셀에서 .xlsx로 다시 저장해 주세요');
   let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { t = new TextDecoder('euc-kr').decode(buf); }
-  return parseTable(t);
+  const rows = parseTable(t);
+  // CSV에서 엑셀의 숫자 자동 변환을 막으려 감싼 글자만 푼다
+  if (t.includes('\t') || !t.startsWith('"')) return rows;
+  return rows.map(row => row.map(value => {
+    const match = /^="((?:[^"]|"")*)"$/.exec(value);
+    return match ? match[1].replace(/""/g, '"') : value;
+  }));
 }
 const ITEM_COLS = {
   name: /^(품명|품목명|자재명|제품명|품목|자재|제품)$/, code: /^(품번|품목번호|자재번호|제품번호|품목코드|자재코드|제품코드)$/, spec: /^규격$/,

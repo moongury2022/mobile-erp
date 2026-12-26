@@ -260,7 +260,7 @@ function camFire(codes, c) {
   $('#cam').classList.add('hit'); setTimeout(() => $('#cam').classList.remove('hit'), 250);
   c.onCode(code, codes.filter(x => x !== code));
 }
-function scanOnce(title, accept) { return new Promise(res => { let got = null; const c = openCam({ title, accept, onCode: x => { beep(); got = x; c.close(); }, onClose: () => res(got) }); }); }
+function scanOnce(title, accept) { return new Promise(res => { let got = null; const c = openCam({ title, accept, onCode: x => { if (accept && !accept(x)) { beep(false); return camMsg('다른 코드입니다. 다시 찍어 주세요'); } beep(); got = x; c.close(); }, onClose: () => res(got) }); }); }
 // 화면(또는 사진 파일)에서 인식용 네모 부분과 증빙용 전체 사진을 만든다
 async function shotFrom(src, w, h, crop) {
   const cv = (sw, sh) => { const c = document.createElement('canvas'); c.width = sw; c.height = sh; return c; };
@@ -411,9 +411,9 @@ function issues(r) {
   const it = I(r.itemId), T = TASKS[r.task], stop = [], warn = [];
   if (!it) stop.push('품목 미확인');
   if (!(num(r.qty) > 0 || (T.bad && num(r.bad) > 0) || (T.zero && r.qty !== '' && num(r.qty) === 0))) stop.push('수량 없음');
-  if (it && it.lot && !r.lot) warn.push('LOT 없음');
-  for (const k of T.need) if (!r.h[k]) warn.push(HF[k] + ' 없음');
-  if (it && !it.code) warn.push('품번 없음');
+  if (it && it.lot && !clean(r.lot)) warn.push('LOT 없음');
+  for (const k of T.need) if (!clean(r.h[k])) warn.push(HF[k] + ' 없음');
+  if (it && !clean(it.code)) warn.push('품번 없음');
   if (num(r.qty) >= 1e7 || num(r.bad) >= 1e7) warn.push('수량이 너무 큼'); // 수량 칸에 바코드가 찍힌 경우
   for (const [k, l] of tmpNames(r)) warn.push(`${HF[k]} 이름 확인`);
   return { stop, warn, all: [...stop, ...warn] };
@@ -453,6 +453,7 @@ function entrySheet(d) {
     f('#e-save').onclick = async () => {
       if (busy) return; keep(); const qty = cur.qty === '' ? '' : num(cur.qty), bad = num(cur.bad);
       if (qty < 0 || bad < 0) return toast('수량은 0보다 작을 수 없습니다');
+      if ([cur.qty, cur.bad].some(v => v && (!Number.isFinite(+v) || (+v !== 0 && num(v) === 0)))) return toast('0으로 바뀌는 수량입니다. 소수 넷째 자리까지만 입력하세요');
       if (!(qty > 0 || bad > 0 || (T.zero && qty === 0))) { f('#e-qty').focus(); return toast('수량을 입력하세요'); }
       const o = { itemId, qty: qty || 0, bad, lot: cur.lot.trim(), memo: cur.memo.trim(), h: cleanHead(task, { ...h, date: h.date || rec?.h.date }) }, old = rec && { ...rec };
       const btn = f('#e-save'), label = btn.textContent; btn.disabled = busy = true; btn.textContent = '저장 중…'; // 저장이 끝나기 전에 한 번 더 눌러도 두 건이 되지 않게
@@ -492,7 +493,18 @@ function mergeRecs(recs) { // 같은 품목·LOT·작업 조건끼리 수량을 
   }
   return [...m.values()];
 }
-function tableOf(task, recs, merge) { const m = mapOf(task), rs = merge ? mergeRecs(recs) : recs; return { head: m.map(c => c[0]), rows: rs.map(r => m.map(c => c[1] === 'fix' ? c[3] : cell(r, c[1]))) }; }
+function tableGroups(task, recs, merge) {
+  if (!merge) return recs.map(r => ({...r, nos:[r.no]}));
+  const heads = mapOf(task).filter(c => c[2] === 'h' && c[1] !== 'blank');
+  const groups = new Map();
+  for (const r of recs) {
+    const k = JSON.stringify(heads.map(c => clean(c[1] === 'fix' ? c[3] : cell(r,c[1]))));
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  return [...groups.values()].flatMap(mergeRecs);
+}
+function tableOf(task, recs, merge) { const m = mapOf(task), rs = tableGroups(task,recs,merge); return { head: m.map(c => c[0]), rows: rs.map(r => m.map(c => c[1] === 'fix' ? c[3] : cell(r, c[1]))) }; }
 const batchRecs = b => b.ids.map(id => S.recs.find(r => r.id === id)).filter(Boolean);
 const batchTable = b => b.table || tableOf(b.task, batchRecs(b), b.merge); // 만든 뒤 품목이나 열을 고쳐도 묶음 내용은 바뀌지 않는다
 
@@ -639,6 +651,20 @@ function mapSheet(task, onDone) {
 }
 
 // ================= 품목 =================
+// 같은 번호를 쓰는 두 품목을 찾는다. 품번끼리는 앞의 0까지 같을 때만, 바코드가 낀 쌍은 GTIN 규칙으로 같은 번호로 본다.
+// 전부터(old) 함께 쓰던 번호는 넘어간다. 이미 겹친 자료가 든 휴대폰에서도 품목을 고치고 가져올 수 있어야 한다
+const itemKeys = it => [it.code, ...(it.barcodes || [])].map((v, i) => ({ it, v, bar: i > 0, c: normCode(v) })).filter(k => k.c).map(k => ({ ...k, id: JSON.stringify([it.id, k.bar, k.c]) }));
+function newClash(items, old) {
+  const had = new Set(old.flatMap(itemKeys).map(k => k.id)), seen = new Map(), out = [];
+  for (const k of items.flatMap(itemKeys)) {
+    const g = trimGtin(k.c), l = seen.get(g) || []; seen.set(g, l); k.old = had.has(k.id);
+    const p = l.find(p => p.it.id !== k.it.id && (p.bar || k.bar || p.c === k.c) && !(p.old && k.old)), like = l.filter(p => p.bar === k.bar && p.c === k.c && p.old === k.old);
+    if (p) out.push([p, k].map(y => `${y.it.name} (품번 ${y.it.code || '없음'}${y.bar ? `, 바코드 ${y.v}` : ''})`).join(' ↔ '));
+    if (like.length < 2 && !like.some(p => p.it.id === k.it.id)) l.push(k); // 모두 같은 값이 든 열을 바코드로 골라도 느려지지 않게, 같은 부류는 둘만 둔다
+  }
+  return out;
+}
+const some3 = l => l.slice(0, 3).join('\n') + (l.length > 3 ? `\n외 ${l.length - 3}건` : '');
 function itemEdit(id, cb) {
   const i = id ? I(id) : { name: '', code: '', spec: '', unit: '', lot: false, type: '' };
   openSheet(id ? '품목 수정' : '품목 등록', (b, sh) => {
@@ -647,12 +673,14 @@ function itemEdit(id, cb) {
       <p class="note" style="margin:0 2px 10px">품명·품번·규격은 ERP에 등록된 것과 똑같아야 붙여넣을 때 인식됩니다.</p>
       <div class="btns">${id ? '<button class="btn danger" id="i-del">삭제</button>' : ''}<button class="btn primary" id="i-ok">저장</button></div>`;
     const f = s => $(s, b);
-    f('#i-ok').onclick = () => {
-      const o = { name: f('#i-name').value.trim(), code: f('#i-code').value.trim(), unit: f('#i-unit').value.trim(), spec: f('#i-spec').value.trim(), type: f('#i-type').value.trim(), lot: f('#i-lot').checked };
+    f('#i-ok').onclick = async e => {
+      const btn = e.currentTarget, o = { name: f('#i-name').value.trim(), code: f('#i-code').value.trim(), unit: f('#i-unit').value.trim(), spec: f('#i-spec').value.trim(), type: f('#i-type').value.trim(), lot: f('#i-lot').checked };
       if (!o.name) return toast('품명을 입력하세요');
-      if (o.code && S.items.some(x => x.id !== id && normCode(x.code) === normCode(o.code))) return toast('같은 품번이 이미 있습니다');
-      let it = I(id); if (it) Object.assign(it, o); else S.items.push(it = { id: uid(), barcodes: [], ...o });
-      save(); sh.close(); render(); toast('품목을 저장했습니다'); if (cb) cb(it);
+      let it = I(id); const old = it && { ...it }, nu = { barcodes: [], ...it, ...o, id: id || uid() }, clash = newClash([...S.items.filter(x => x !== it), nu], S.items);
+      if (clash.length) return alert('다른 품목과 품번이나 바코드가 겹칩니다.\n\n' + some3(clash));
+      btn.disabled = true; if (it) Object.assign(it, o); else S.items.push(it = nu);
+      if (!await save()) { if (old) Object.assign(it, old); else S.items = S.items.filter(x => x !== it); btn.disabled = false; return; }
+      sh.close(); render(); toast('품목을 저장했습니다'); if (cb) cb(it);
     };
     if (id) f('#i-del').onclick = async () => {
       if (S.recs.some(r => r.itemId === id && r.status !== 'done')) return toast('아직 전송하지 않은 자료가 있어 삭제할 수 없습니다');
@@ -702,20 +730,23 @@ function importSheet() {
     }
     const w = Math.max(...rows.map(r => r.length)), hd = rows[det.row], C = det.cols, get = (r, k) => C[k] == null ? '' : (r[C[k]] || '').trim();
     const list = rows.slice(det.row + 1).map(r => ({ name: get(r, 'name'), code: get(r, 'code'), spec: get(r, 'spec'), unit: get(r, 'unit'), type: get(r, 'type'), lot: isYes(get(r, 'lot')), barcode: get(r, 'barcode') })).filter(x => x.name && !/^(total|합계|소계)$/i.test(x.name));
-    const find = x => S.items.find(i => x.code ? normCode(i.code) === normCode(x.code) : i.name === x.name && i.spec === x.spec), upd = list.filter(find).length;
+    const find = (x, items = S.items) => items.find(i => x.code ? normCode(i.code) === normCode(x.code) : i.name === x.name && i.spec === x.spec), upd = list.filter(x => find(x)).length;
     b.innerHTML = `<p class="lbl" style="margin-bottom:8px">엑셀의 어느 열인지 확인하세요 (제목 줄: ${det.row + 1}번째)</p>${Object.entries(L).map(([k, l]) => `<div class="col"><span style="flex:0 0 110px;font-size:13px;align-self:center">${l}</span><select data-k="${k}"><option value="">(없음)</option>${Array.from({ length: w }, (_, c) => `<option value="${c}" ${C[k] === c ? 'selected' : ''}>${esc(hd[c] || `${c + 1}번째 열`)}</option>`).join('')}</select></div>`).join('')}
       <h3>미리보기</h3><div class="tblw"><table><tr><th>품명</th><th>품번</th><th>규격</th><th>단위</th><th>LOT</th></tr>${list.slice(0, 5).map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.code)}</td><td>${esc(x.spec)}</td><td>${esc(x.unit)}</td><td>${x.lot ? '관리' : ''}</td></tr>`).join('')}</table></div>
       <div class="btns"><button class="btn" id="im-b">다시 고르기</button><button class="btn primary" id="im-ok" ${list.length ? '' : 'disabled'}>${list.length}개 가져오기 (새로 ${list.length - upd} · 고침 ${upd})</button></div>`;
     $$('select', b).forEach(s => s.onchange = () => { if (s.value === '') delete C[s.dataset.k]; else C[s.dataset.k] = +s.value; sh.draw(); });
     $('#im-b', b).onclick = () => { rows = null; sh.draw(); };
     $('#im-ok', b).onclick = async e => {
-      const btn = e.currentTarget, before = JSON.stringify(S.items); btn.disabled = true;
+      const btn = e.currentTarget, old = S.items, draft = old.map(i => ({ ...i, barcodes: [...(i.barcodes || [])] }));
       for (const x of list) {
-        const { barcode, ...o } = x; let it = find(x);
-        if (it) { for (const k of ['name', 'code', 'spec', 'unit', 'type', 'lot']) if (C[k] != null) it[k] = o[k]; } else S.items.push(it = { id: uid(), barcodes: [], ...o });
+        const { barcode, ...o } = x; let it = find(x, draft);
+        if (it) { for (const k of ['name', 'code', 'spec', 'unit', 'type', 'lot']) if (C[k] != null && (k !== 'code' || o.code)) it[k] = o[k]; } else draft.push(it = { id: uid(), barcodes: [], ...o });
         if (barcode && !it.barcodes.includes(barcode)) it.barcodes.push(barcode);
       }
-      if (!await save()) { if (!dead) S.items = JSON.parse(before); btn.disabled = false; return; }
+      const clash = newClash(draft, old);
+      if (clash.length) return alert(`가져오지 않았습니다. 다른 품목과 품번이나 바코드가 겹칩니다.\n\n${some3(clash)}\n\n엑셀에서 고친 뒤 다시 하세요. 바코드 열을 '(없음)'으로 고르면 바코드 없이 가져옵니다.`);
+      btn.disabled = true; S.items = draft;
+      if (!await save()) { if (!dead) S.items = old; btn.disabled = false; return; }
       sh.close(); render(); toast(`품목 ${list.length}개를 가져왔습니다`);
     };
   });
@@ -899,7 +930,7 @@ async function restore(text) {
   const O = S, N = hydrate(d.state), same = N.did === O.did, ok = x => /^[\w-]{1,40}$/.test(x), tasks = Object.keys(TASKS), uniq = (...l) => [...new Set(l.flat())];
   N.items = N.items.filter(i => ok(i.id)); N.recs = N.recs.filter(r => ok(r.id) && tasks.includes(r.task)); N.batches = N.batches.filter(b => ok(b.id) && tasks.includes(b.task));
   const refs = (d.refs || []).filter(r => ok(r.id) && ok(r.itemId) && /^data:image\/\w+;base64,[\w+/=]+$/.test(r.thumb)).map(r => ({ id: r.id, itemId: r.itemId, thumb: r.thumb, vec: b64ToF32(r.vec) }));
-  let own = O.recs, take = true;
+  let own = O.recs, take = true; const diff = []; // diff: 이 기기와 백업이 다르게 적은 것
   if (same) {
     if (!confirm('이 기기를 백업한 때로 되돌립니다. 그 뒤에 모은 대기 자료는 사라집니다.\n\n백업한 뒤 ERP에 넣고 지운 자료가 대기 상태로 다시 나타날 수 있습니다. 그런 자료는 보내지 말고 삭제하세요.\n\n계속할까요?')) return false;
     own = own.filter(r => r.status !== 'new'); // 이미 묶음으로 보낸 자료는 지금 상태를 지켜 두 번 보내지 않게 한다
@@ -907,14 +938,25 @@ async function restore(text) {
   } else { // 수집 자료까지 복사되면 두 기기에서 두 번 전송될 수 있어 휴대폰을 바꿀 때만 옮긴다
     const n = N.recs.filter(r => r.status !== 'done').length, sure = (X, l, v) => X.lists[l].includes(v) && !(X.tmp[l] || []).includes(v), lists = {}, tmp = {}, codes = {};
     take = n > 0 && confirm(`다른 기기에서 만든 백업입니다. 아직 ERP에 보내지 않은 자료 ${n}건도 이 기기로 옮길까요?\n\n휴대폰을 바꾸는 경우에만 '확인'을 누르세요. 다른 사람에게 품목만 나눠 주는 것이면 '취소'를 누르세요. 품목과 목록은 어느 쪽이든 가져옵니다.`);
-    for (const l in LISTS) { lists[l] = uniq(N.lists[l], O.lists[l]); tmp[l] = lists[l].filter(v => !sure(N, l, v) && !sure(O, l, v)); codes[l] = { ...O.codes[l], ...N.codes[l] }; }
+    for (const l in LISTS) {
+      const mine = O.codes[l] || {}, his = N.codes[l] || {}; lists[l] = uniq(N.lists[l], O.lists[l]); tmp[l] = lists[l].filter(v => !sure(N, l, v) && !sure(O, l, v)); codes[l] = { ...mine, ...his };
+      for (const v in mine) if (mine[v] && his[v] && mine[v] !== his[v] && O.recs.some(r => r.status !== 'done' && Object.keys(r.h).some(k => HLIST[k] === l && r.h[k] === v))) diff.push(`${LISTS[l]} 번호 · ${v}: ${mine[v]} → ${his[v]}`);
+    }
     Object.assign(N, { did: O.did, device: O.device, seq: O.seq, head: O.head, last: O.last, opt: O.opt, lists, tmp, codes, maps: { ...O.maps, ...N.maps }, screens: { ...O.screens, ...N.screens } });
   }
   const to = {}, used = new Set(own.map(r => r.itemId)); // 이 기기의 품목 → 합친 뒤의 품목
+  const base = N.items.map(i => ({ ...i })), byCode = (l, c) => c && l.find(i => normCode(i.code) === normCode(c)); // base: 합치기 전 백업의 품목
   for (const o of O.items) {
-    const x = N.items.find(i => i.id === o.id || (o.code && normCode(i.code) === normCode(o.code)));
-    if (x) { to[o.id] = x.id; if (!same) x.barcodes = [...(x.barcodes || []), ...(o.barcodes || []).filter(c => !lookupItem(N.items, c))]; } else if (!same || used.has(o.id)) N.items.push(o);
+    const x = N.items.find(i => i.id === o.id) || byCode(N.items, o.code), y = !x && !same && lookupItem(base, o.code);
+    if (y) diff.push(`번호 ${o.code} · ${o.name}의 품번이면서 ${y.name}의 바코드`);
+    const keep = same ? o.barcodes || [] : (o.barcodes || []).filter(c => { const z = lookupItem(base, c); if (z && z.id !== x?.id) diff.push(`바코드 ${c} · ${o.name} → ${z.name}`); return !z; }); // 바코드는 백업에서 연결한 품목을 따른다
+    if (x) {
+      to[o.id] = x.id; if (!same) { x.barcodes = [...(x.barcodes || []), ...keep]; if (!x.code && !byCode(base, o.code)) x.code = o.code; }
+      if (o.code && normCode(x.code) !== normCode(o.code) && own.some(r => r.itemId === o.id && r.status !== 'done')) diff.push(`품번 · ${o.name}: ${o.code} → ${x.code || '없음'}`);
+    } else if (!same || used.has(o.id)) N.items.push({ ...o, barcodes: keep });
   }
+  // 나눠 받은 품목이 새로 고쳐지는 것은 묻지 않는다. 아직 보내지 않은 자료의 번호나 바코드 연결이 바뀔 때만 묻는다
+  if (diff.length && !confirm(`이 기기와 백업이 서로 다릅니다. 백업대로 바꿀까요?\n\n${some3(diff)}\n\n바뀐 품번과 번호는 아직 ERP에 보내지 않은 자료에도 쓰입니다. 잘 모르면 '취소'를 누르세요.`)) return false;
   if (!same) for (const r of REFS) { const itemId = to[r.itemId] || r.itemId; if (!refs.some(x => x.id === r.id) && refs.filter(x => x.itemId === itemId).length < MAXREF) refs.push({ ...r, itemId }); }
   const ids = new Set(own.map(r => r.id)), have = new Set(await idb('photos', 'readonly', s => s.getAllKeys()).catch(() => []));
   N.batches = [...O.batches.filter(b => own.some(r => r.batch === b.id)), ...(take ? N.batches.filter(b => !b.ids.some(i => ids.has(i))) : [])];

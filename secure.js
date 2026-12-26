@@ -53,7 +53,28 @@ const Lock = {
   },
   async finish() { await convertStores(Lock.key); localStorage.removeItem(KEY); },
   async change(pin, next) { const raw = await Lock.unwrap(pin); localStorage.setItem(LOCK, JSON.stringify(await Lock.wrap(next, raw))); raw.fill(0); },
-  async disable(json) { await convertStores(null); localStorage.setItem(KEY, json); localStorage.removeItem(LOCK); localStorage.removeItem(KEYE); Lock.key = null; },
+  async disable(json) {
+    await writing;
+    const photos = [], refs = [];
+    for (const id of await idb('photos', 'readonly', s => s.getAllKeys())) photos.push([id, await openBlob(await idb('photos', 'readonly', s => s.get(id)))]);
+    for (const ref of await idb('refs', 'readonly', s => s.getAll())) refs.push(await openRef(ref));
+    const d = await db('mcap');
+    if (dead) throw new Error('다른 창에서 열었습니다');
+    localStorage.setItem(KEY, json);
+    try {
+      // 그림 하나라도 못 쓰면 암호화한 원본을 모두 유지한다
+      await new Promise((resolve, reject) => {
+        const tx = d.transaction(['photos', 'refs'], 'readwrite');
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error || new Error('사진을 저장하지 못했습니다'));
+        try {
+          photos.forEach(([id,p]) => tx.objectStore('photos').put(p,id));
+          refs.forEach(r => tx.objectStore('refs').put(r));
+        } catch (e) { tx.abort(); reject(e); }
+      });
+    } catch (e) { localStorage.removeItem(KEY); throw e; }
+    localStorage.removeItem(LOCK); localStorage.removeItem(KEYE); Lock.key = null;
+  },
   async tryPin(pin) { // 5번 틀리면 30초, 그 뒤로 틀릴 때마다 두 배(최대 1시간) 기다린다
     const m = Lock.meta(), wait = m.until - Date.now(); if (wait > 0) return { wait };
     try { await Lock.use(await Lock.unwrap(pin)); if (m.fails) localStorage.setItem(LOCK, JSON.stringify({ ...m, fails: 0, until: 0 })); return { ok: true }; }

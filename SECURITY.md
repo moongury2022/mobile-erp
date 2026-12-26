@@ -38,6 +38,7 @@
 .\relay.ps1 invite                        # 등록 QR 띄우기
 .\relay.ps1 approve .\K7Q2A.fc.txt        # 휴대폰의 확인 번호 8자리를 입력해 승인
 .\relay.ps1 receive C:\받은자료           # 폴더 안의 .fc.txt를 모두 확인하고 받기 (이름 뒤에 (1)이 붙어도 됨)
+.\relay.ps1 recover C:\받은자료\묶음.fc.txt  # 수신이 중단된 묶음은 같은 원본 파일 한 개로 복구합니다.
 .\relay.ps1 show K7Q2A-261224-B01         # 받은 자료 내용 보기
 .\relay.ps1 devices                       # 등록된 휴대폰
 .\relay.ps1 block K7Q2A                   # 분실·퇴사 때 차단

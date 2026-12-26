@@ -3,11 +3,12 @@
 #   relay.ps1 invite                        등록 QR 띄우기 (일회용, 30분)
 #   relay.ps1 approve <신청 파일>           휴대폰의 확인 번호를 입력해 승인
 #   relay.ps1 receive <파일 또는 폴더>      승인된 휴대폰의 자료만 확인하고 받기
+#   relay.ps1 recover <원본.fc.txt>    수신 중 끊긴 한 건을 같은 원본으로 복구
 #   relay.ps1 show <묶음번호>               받은 자료 내용 보기 (자동입력 프로그램이 읽는 곳)
 #   relay.ps1 devices / block <기기번호>    등록된 휴대폰 목록 / 차단
 #requires -Version 5.1
 param(
-  [Parameter(Position = 0)][ValidateSet('setup', 'invite', 'approve', 'receive', 'show', 'devices', 'block')][string]$Cmd = 'devices',
+  [Parameter(Position = 0)][ValidateSet('setup', 'invite', 'approve', 'receive', 'recover', 'show', 'devices', 'block')][string]$Cmd = 'devices',
   [Parameter(Position = 1)][string]$Arg = '',
   [string]$Name = '중계 PC', [int]$Minutes = 30, [switch]$AllowPlain, [string]$Check = '', [switch]$NoOpen,
   [string]$Root = (Join-Path $env:USERPROFILE 'FieldRelay')
@@ -15,7 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2
 Add-Type -AssemblyName System.Core, System.Security
 $Root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Root) # .NET은 PowerShell의 현재 폴더를 모르므로 전체 경로로 바꿔 쓴다
-if ($Cmd -in 'approve', 'receive', 'show', 'block' -and -not $Arg) { throw "$Cmd 뒤에 파일이나 번호를 적어 주세요 (사용법은 이 파일 맨 위에 있습니다)" }
+if ($Cmd -in 'approve', 'receive', 'recover', 'show', 'block' -and -not $Arg) { throw "$Cmd 뒤에 파일이나 번호를 적어 주세요 (사용법은 이 파일 맨 위에 있습니다)" }
 $IDLE = 90 # 이 기간(일) 동안 쓰지 않은 휴대폰은 다시 승인받아야 한다
 $utf8 = New-Object Text.UTF8Encoding $false, $true
 function ConvertTo-U([byte[]]$b) { [Convert]::ToBase64String($b).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
@@ -86,6 +87,39 @@ function Open-Sealed([string]$path, [string]$kind) {
   if ($kind -eq 'reg' -and -not ($o.did -ceq $from -and (Test-Sig (ConvertFrom-U $o.pub) $signed $sig))) { throw '신청한 휴대폰의 서명이 다릅니다' }
   @{ from = $from; id = (& $g 'id'); text = $text; data = $o }
 }
+function Get-UnlistedNotice([string]$Path) {
+  "수신 대장에 없는 자료입니다. 파일 위치 $Path. 원본이 있으면 recover로 복구하세요. 원본이 없으면 ERP에 입력됐는지 먼저 확인하고 이 파일을 다른 폴더로 옮기세요. 이미 입력했다면 같은 자료를 다시 넣지 마세요."
+}
+# 대장이 확정되기 전에는 같은 수집번호로 ERP 입력을 시작할 수 없다.
+function Read-Received([string]$batch) {
+  if ($batch -cnotmatch '\A[0-9A-Z-]{5,40}\z') { throw '묶음번호가 잘못되었습니다' }
+  $path = Join-Path $ready "$batch.dat"
+  if (-not $st.batches.ContainsKey($batch)) {
+    if (Test-Path -LiteralPath $path) { throw (Get-UnlistedNotice $path) }
+    throw '받은 적이 없는 묶음입니다'
+  }
+  try {
+    $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path), $null, 'CurrentUser')
+    if ((Get-Hex (Get-Sha $bytes)) -cne $st.batches[$batch]) { throw '저장 자료 다름' }
+    $text = $utf8.GetString($bytes)
+    $obj = $text | ConvertFrom-Json
+    if ($obj.batch -cne $batch -or $obj.format -cne 'field-capture' -or $obj.version -ne 1 -or -not @($obj.docs).Count) { throw '묶음 확인' }
+    foreach ($doc in $obj.docs) {
+      foreach ($line in $doc.sources) {
+        foreach ($source in $line) { if ($st.sources[[string]$source] -cne $batch) { throw '수집번호 확인' } }
+      }
+    }
+    $text
+  } catch { throw '수신 대장과 자료가 맞지 않습니다. 원본 파일로 복구하세요' }
+}
+function Write-Received([string]$batch, [string]$text) {
+  $path = Join-Path $ready "$batch.dat"
+  $tmp = "$path.tmp"
+  $bytes = [Security.Cryptography.ProtectedData]::Protect($utf8.GetBytes($text), $null, 'CurrentUser')
+  $stream = [IO.File]::Open($tmp, 'Create', 'Write', 'None')
+  try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+  [IO.File]::Move($tmp,$path)
+}
 $safe = { param($s) $t = ([string]$s) -replace '[\p{C}<>&"]', ''; $t.Substring(0, [Math]::Min(40, $t.Length)) }
 
 try { switch ($Cmd) {
@@ -117,33 +151,63 @@ try { switch ($Cmd) {
     $inv = Join-Path $Root 'invite.html'; if (Test-Path -LiteralPath $inv) { Remove-Item -LiteralPath $inv }
     Write-Log "approve $($r.from) $nm"; "승인했습니다: $nm ($($r.from))"
   }
-  'receive' {
+  { $_ -in 'receive','recover' } {
+    $repair = $Cmd -eq 'recover'
     if (-not (Test-Path -LiteralPath $Arg)) { throw "찾을 수 없습니다: $Arg" }
-    $files = @(if (Test-Path -LiteralPath $Arg -PathType Container) { Get-ChildItem -LiteralPath $Arg -Filter '*.fc*.txt' -File | Sort-Object LastWriteTime } else { Get-Item -LiteralPath $Arg }) # 받을 때 이름 뒤에 (1)이 붙은 파일도 읽는다
+    if ($repair -and -not (Test-Path -LiteralPath $Arg -PathType Leaf)) { throw '복구할 원본 파일 하나를 지정하세요' }
+    # 이전 버전이 대장 갱신 전에 멈추면 다른 번호로도 같은 자료가 들어올 수 있다.
+    if (-not $repair) {
+      foreach ($item in Get-ChildItem -LiteralPath $ready -Filter '*.dat' -File -Force) {
+        if (-not $st.batches.ContainsKey($item.BaseName)) { throw (Get-UnlistedNotice $item.FullName) }
+      }
+    }
+    $files = @(if (Test-Path -LiteralPath $Arg -PathType Container) { Get-ChildItem -LiteralPath $Arg -Filter '*.fc*.txt' -File | Sort-Object LastWriteTime } else { Get-Item -LiteralPath $Arg })
     if (-not $files.Count) { '받을 파일(.fc.txt)이 없습니다' }
     foreach ($f in $files) {
+      $saving = $false
       try {
         $r = Open-Sealed $f.FullName 'batch'; $o = $r.data; $b = $r.id; $hash = Get-Hex (Get-Sha ($utf8.GetBytes($r.text)))
         if ($o.format -cne 'field-capture' -or $o.version -ne 1 -or $o.batch -cne $b -or -not $b.StartsWith("$($r.from)-", 'Ordinal') -or -not @($o.docs).Count) { throw '자료 형식이 잘못되었습니다' }
-        if ($st.batches.ContainsKey($b)) { if ($st.batches[$b] -ceq $hash) { "건너뜀  $($f.Name): 이미 받은 묶음"; continue }; throw "묶음번호 $b 가 이미 있는데 내용이 다릅니다" }
+        $path = Join-Path $ready "$b.dat"
+        $indexed = $st.batches.ContainsKey($b)
+        $stored = Test-Path -LiteralPath $path -PathType Leaf
+        if ($indexed) {
+          if ($st.batches[$b] -cne $hash) { throw "묶음번호 $b 가 이미 있는데 내용이 다릅니다" }
+          if ($stored -or -not $repair) {
+            $null = Read-Received $b
+            "건너뜀  $($f.Name): 이미 받은 묶음"; continue
+          }
+        } elseif ($repair) {
+          if (-not $stored) { throw '복구할 기록이 없습니다. 수신 명령을 사용하세요' }
+          $prior = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path), $null, 'CurrentUser')
+          if ((Get-Hex (Get-Sha $prior)) -cne $hash) { throw '복구 원본과 저장 자료가 다릅니다' }
+        } elseif ($stored) { throw '수신 대장을 먼저 복구하세요' }
         $n = 0; $src = @(foreach ($d in $o.docs) {
           $n++; if ($d.docId -cne "$b-$n" -or $d.by.device -cne $r.from) { throw '전송번호가 잘못되었습니다' }
           if (@($d.rows).Count -ne $d.check.rows -or @($d.sources).Count -ne $d.check.rows) { throw '줄 수가 맞지 않습니다' }
           foreach ($l in $d.sources) { foreach ($x in $l) { [string]$x } }
         })
-        $dup = @($src | Where-Object { $st.sources.ContainsKey($_) }) + @($src | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name)
-        if ($dup.Count) { throw "이미 받은 자료가 다시 들어 있습니다: $(($dup | Select-Object -First 3) -join ', ')" }
-        [IO.File]::WriteAllBytes((Join-Path $ready "$b.dat"), [Security.Cryptography.ProtectedData]::Protect($utf8.GetBytes($r.text), $null, 'CurrentUser')) # 디스크에는 암호화해 둔다
-        $st.batches[$b] = $hash; foreach ($x in $src) { $st.sources[$x] = $b }; $st.devices[$r.from].seen = Get-Date; Save-State
-        Write-Log "receive $b docs=$n"; "받음    $($f.Name): $($st.devices[$r.from].name), ERP 저장 ${n}번"
-      } catch { Write-Log "REJECT $($f.Name): $($_.Exception.Message)"; "거부    $($f.Name): $($_.Exception.Message)" }
+        if ($indexed) {
+          foreach ($x in $src) { if ($st.sources[$x] -cne $b) { throw '수집번호가 대장과 다릅니다. 관리자 확인이 필요합니다' } }
+        } else {
+          $dup = @($src | Where-Object { $st.sources.ContainsKey($_) }) + @($src | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name)
+          if ($dup.Count) { throw "이미 받은 자료가 다시 들어 있습니다: $(($dup | Select-Object -First 3) -join ', ')" }
+          $saving = $true
+          $st.batches[$b] = $hash; foreach ($x in $src) { $st.sources[$x] = $b }; $st.devices[$r.from].seen = Get-Date
+          Save-State # 수신 대장을 먼저 확정해 재사용을 막는다.
+          $saving = $false
+        }
+        if (-not $stored) { Write-Received $b $r.text }
+        if ($repair) { Write-Log "recover $b docs=$n"; "복구 완료 $b" }
+        else { Write-Log "receive $b docs=$n"; "받음    $($f.Name): $($st.devices[$r.from].name), ERP 저장 ${n}번" }
+      } catch {
+        $reason = $_.Exception.Message
+        if ($saving) { $st = Import-Clixml -LiteralPath $stateFile }
+        Write-Log "REJECT $($f.Name): $reason"; "거부    $($f.Name): $reason"
+      }
     }
   }
-  'show' {
-    if ($Arg -cnotmatch '\A[0-9A-Z-]{5,40}\z') { throw '묶음번호가 잘못되었습니다' }
-    $p = Join-Path $ready "$Arg.dat"; if (-not (Test-Path -LiteralPath $p)) { throw "받은 적이 없는 묶음입니다: $Arg" }
-    $utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($p), $null, 'CurrentUser'))
-  }
+  'show' { Read-Received $Arg }
   'devices' { if (-not $st.devices.Count) { '등록된 휴대폰이 없습니다' }; $st.devices.GetEnumerator() | Sort-Object { $_.Value.name } | ForEach-Object { [pscustomobject]@{ 기기 = $_.Key; 이름 = $_.Value.name; 승인 = $_.Value.approved.ToString('yyyy-MM-dd'); 마지막사용 = $_.Value.seen.ToString('yyyy-MM-dd'); 상태 = $(if ($_.Value.blocked) { '차단' } else { '사용' }) } } }
   'block' { if (-not $st.devices.ContainsKey($Arg)) { throw "등록되지 않은 기기 번호입니다: $Arg" }; $st.devices[$Arg].blocked = $true; Save-State; Write-Log "block $Arg"; "차단했습니다: $($st.devices[$Arg].name) ($Arg)" }
 } } finally { $lock.Dispose() }
