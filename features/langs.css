@@ -1,0 +1,21 @@
+.langs-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 14px;border-top:1px solid var(--line);color:var(--ink);font-weight:700;overflow-wrap:anywhere}
+.langs-row::before{content:"🌐";font-size:21px}
+.langs-row select{flex:1 1 140px;min-width:0;min-height:48px;border:1px solid #aac3f8;border-radius:10px;padding:6px;font-size:15px;max-width:100%;margin-left:auto;color:var(--pri);font-weight:700;background-color:#f2f6ff}
+.langs-on :is(button,.btn,.badge,.lbl,.note,.f,.chk,.sh h2,.card small,.menu>button,.seg button){overflow-wrap:anywhere;min-width:0;white-space:normal;line-height:1.35}
+.langs-on .task>span{width:100%}
+.langs-on .task b{font-size:16px}
+.langs-on .badge{max-width:30%}
+.langs-on .amt{max-width:32%;min-width:0;overflow-wrap:anywhere;white-space:normal}
+.langs-on .btns .btn{flex-basis:120px}
+.langs-on button:is(button,.btn){min-width:48px}
+.langs-on #nav button{font-size:11px}
+.langs-on .quick{flex-wrap:wrap}
+.langs-on .quick button{min-height:48px;height:auto}
+.langs-on .cam-row.links{flex-wrap:wrap}
+.langs-on .cam-row.links button{flex:1 1 80px;height:auto;min-height:48px}
+.langs-on .btn.primary::before,.langs-on .btn.green::before{display:inline-block;margin-right:6px;content:"✓";font-weight:800}
+.langs-on #b-go::before{content:"▤"}
+.langs-on #x-xl::before{content:"⇩"}
+.langs-on #x-js::before{content:none}
+.langs-on :is(.more-t,.menu) button[data-act="start"]::before{content:"▸";margin-right:5px}
+.langs-on .btn:has(svg)::before{content:none}

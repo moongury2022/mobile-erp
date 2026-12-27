@@ -15,21 +15,38 @@ const AI_VAR = ['10', '21', '30', '37', '240', '241', '400', '410'];
 function parseGS1(code) {
   let s = String(code).replace(/^\][A-Za-z]\d/, '').replace(/^\u001d/, '');
   const o = {};
+  let mismatch = false, amount, ambiguous = false;
+  const read = (ai, value) => {
+    if (ai === '30' || ai === '37') {
+      if (!/^\d{1,8}$/.test(value) || !+value || (amount != null && amount !== +value)) mismatch = true;
+      amount = +value;
+    }
+    if ((ai === '01' || ai === '02') && (o['01'] ?? o['02'] ?? value) !== value) ambiguous = true;
+    o[ai] = value;
+  };
   if (/^\(\d{2,4}\)/.test(s)) {
-    for (const m of s.matchAll(/\((\d{2,4})\)([^(]*)/g)) o[m[1]] = m[2].trim();
+    for (const m of s.matchAll(/\((\d{2,4})\)([^(]*)/g)) read(m[1], m[2].trim());
   } else {
     if (!/^(01|02)\d{14}/.test(s)) return null;
     while (s) {
       const ai = Object.keys(AI_FIXED).find(a => s.startsWith(a));
-      if (ai) { o[ai] = s.slice(2, 2 + AI_FIXED[ai]); s = s.slice(2 + AI_FIXED[ai]).replace(/^\u001d/, ''); continue; }
+      if (ai) { read(ai, s.slice(2, 2 + AI_FIXED[ai])); s = s.slice(2 + AI_FIXED[ai]).replace(/^\u001d/, ''); continue; }
       const va = AI_VAR.find(a => s.startsWith(a)); if (!va) break;
-      const e = s.indexOf('\u001d'); o[va] = s.slice(va.length, e < 0 ? undefined : e); s = e < 0 ? '' : s.slice(e + 1);
+      const e = s.indexOf('\u001d'); read(va, s.slice(va.length, e < 0 ? undefined : e)); s = e < 0 ? '' : s.slice(e + 1);
     }
   }
+  if (ambiguous) return { ambiguous: true };
   const gtin = o['01'] || o['02']; if (!gtin || !/^\d{14}$/.test(gtin) || !gtinOk(gtin)) return null;
-  return { gtin, lot: o['10'] || '', qty: +(o['37'] || o['30'] || 0) || 0 };
+  return { gtin, lot: o['10'] || '', qty: mismatch ? 0 : (amount || 0), needsQty: mismatch };
 }
 const codeTokens = s => String(s).split(/[|;,\t\r\n^~\/\s\u001d]+/).filter(Boolean);
+function itemMatches(items, k) {
+  const n = normCode(k); if (!n) return [];
+  const exact = items.filter(i => normCode(i.code) === n || i.barcodes?.some(b => normCode(b) === n));
+  if (exact.length || !/^\d{8,14}$/.test(n)) return exact;
+  const g = trimGtin(n);
+  return items.filter(i => i.barcodes?.some(b => trimGtin(normCode(b)) === g));
+}
 function lookupItem(items, k) {
   const n = normCode(k); if (!n) return null;
   const g = trimGtin(n);
@@ -39,17 +56,28 @@ function lookupItem(items, k) {
 function resolveCode(items, raw) {
   const code = String(raw ?? '').replace(/^\][A-Za-z]\d/, '').trim();
   const out = { item: null, lot: '', qty: 0, key: code, tokens: [] };
-  if ((out.item = lookupItem(items, code))) return out;
+  const match = itemMatches(items, code);
+  if (match.length > 1) return { ...out, ambiguous:true };
+  if (match.length) return { ...out, item:match[0] };
   const g = parseGS1(code);
-  if (g) return { ...out, item: lookupItem(items, g.gtin), lot: g.lot, qty: g.qty, key: trimGtin(g.gtin), gs1: true };
+  if (g?.ambiguous) return { ...out, ambiguous:true };
+  if (g) {
+    const found = itemMatches(items, g.gtin);
+    return { ...out, item: found.length === 1 ? found[0] : null, ambiguous: found.length > 1, lot: g.lot, qty: g.qty, key: trimGtin(g.gtin), gs1: true, needsQty: g.needsQty };
+  }
   const t = codeTokens(code); out.tokens = t;
   if (t.length < 2) return out;
-  const i = t.findIndex(x => lookupItem(items, x));
+  const matches = t.map(x => itemMatches(items, x));
+  if (new Set(matches.flat()).size > 1) return { ...out, ambiguous:true };
+  const i = matches.findIndex(list => list.length);
   out.key = t[i < 0 ? 0 : i];
-  if (i >= 0) out.item = lookupItem(items, t[i]);
+  if (i >= 0) out.item = matches[i][0];
   const rest = t.filter((_, n) => n !== (i < 0 ? 0 : i));
   const q = rest.findIndex(x => /^(0|[1-9]\d{0,5})(\.\d+)?$/.test(x));
   if (q >= 0) out.qty = +rest.splice(q, 1)[0];
+  if ((q >= 0 && !out.qty) || rest.some(x => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(x))) {
+    out.qty = 0; out.needsQty = true;
+  }
   if (rest.length) out.lot = rest[0].replace(/^lot(no)?[:=#]/i, '');
   return out;
 }
@@ -91,64 +119,219 @@ function makeXlsx(rows, sheetName = 'Sheet1') {
 }
 
 // ================= 엑셀·CSV·붙여넣기 읽기 =================
+const TABLE_LIMIT = 16*1024*1024, SHEET_LIMIT = 24*1024*1024;
+function tableTooLarge() { throw Error('크기가 커서 표를 읽지 않았습니다. 원본을 보관하고 파일을 나눠 주세요'); }
+function brokenSheet() { throw Error('엑셀 파일이 손상돼 읽지 않았습니다. 원본을 다시 저장해 주세요'); }
+async function readSheetBytes(stream,limit) {
+  const reader=stream.getReader(), chunks=[];
+  let n=0;
+  try {
+    for (;;) {
+      const {value,done}=await reader.read();
+      if (done) break;
+      n+=value.length;
+      if (n>limit) { await reader.cancel(); tableTooLarge(); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out=new Uint8Array(n);
+  let i=0;
+  for (const c of chunks) { out.set(c,i); i+=c.length; }
+  return out;
+}
 async function unzip(buf) {
-  const v = new DataView(buf), u = new Uint8Array(buf); let e = buf.byteLength - 22;
-  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
-  if (e < 0) throw new Error('엑셀(xlsx) 파일이 아닙니다');
-  const files = {}; let p = v.getUint32(e + 16, true);
-  for (let i = 0, n = v.getUint16(e + 10, true); i < n; i++) {
-    const m = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), o = v.getUint32(p + 42, true);
-    const name = new TextDecoder().decode(u.subarray(p + 46, p + 46 + nl)).replace(/\\/g, '/');
-    const st = o + 30 + v.getUint16(o + 26, true) + v.getUint16(o + 28, true);
-    files[name] = async () => { const d = u.subarray(st, st + size); return m === 0 ? new TextDecoder().decode(d) : new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text(); };
-    p += 46 + nl + xl + cl;
+  if (buf.byteLength>TABLE_LIMIT) tableTooLarge();
+  const v=new DataView(buf), u=new Uint8Array(buf); let e=buf.byteLength-22;
+  while (e>=0 && v.getUint32(e,true)!==0x06054b50) e--;
+  if (e<0) throw Error('엑셀 파일을 읽지 못했습니다. 원본을 .xlsx로 저장한 뒤 다시 여세요');
+  const files=Object.create(null), n=v.getUint16(e+10,true);
+  let p=v.getUint32(e+16,true), left=SHEET_LIMIT;
+  if (n>2048) tableTooLarge();
+  for (let i=0;i<n;i++) {
+    if (p+46>e || v.getUint32(p,true)!==0x02014b50) brokenSheet();
+    const m=v.getUint16(p+10,true), size=v.getUint32(p+20,true), nl=v.getUint16(p+28,true), xl=v.getUint16(p+30,true), cl=v.getUint16(p+32,true), o=v.getUint32(p+42,true);
+    const len=v.getUint32(p+24,true), crc=v.getUint32(p+16,true);
+    const name=new TextDecoder().decode(u.subarray(p+46,p+46+nl)).replace(/\\/g,'/');
+    if (files[name] || o+30>e || v.getUint32(o,true)!==0x04034b50) brokenSheet();
+    const st=o+30+v.getUint16(o+26,true)+v.getUint16(o+28,true);
+    if (st+size>e || p+46+nl+xl+cl>e) brokenSheet();
+    files[name]=async()=>{
+      if (len>left) tableTooLarge();
+      if (m!==0 && m!==8) brokenSheet();
+      const data=u.subarray(st,st+size);
+      // 크기 표시를 믿지 않고 실제 풀린 양을 센다.
+      const bytes=m===0 ? data : await readSheetBytes(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')),len);
+      if (bytes.length!==len || crc32(bytes)!==crc) brokenSheet();
+      left-=len;
+      return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    };
+    p+=46+nl+xl+cl;
   }
   return files;
 }
-async function readXlsx(buf) {
-  const z = await unzip(buf), dom = async n => z[n] ? new DOMParser().parseFromString(await z[n](), 'application/xml') : null;
+// 품번의 끝자리가 반올림되지 않게 지수만큼 소수점만 옮긴다.
+function expandNumber(value) {
+  if (value.length>1024) tableTooLarge();
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?e([+-]?\d+)$/i.exec(value.trim());
+  if (!m || (!m[2] && !m[3]) || Math.abs(+m[4])>324) brokenSheet();
+  const digits=m[2]+(m[3] || ''), at=m[2].length + Number(m[4]);
+  if (!/[1-9]/.test(digits)) return '0';
+  const whole=at<=0 ? '0' : digits.slice(0,at).padEnd(at,'0').replace(/^0+(?=\d)/,'');
+  const part=('0'.repeat(Math.max(0,-at))+digits.slice(Math.max(0,at))).replace(/0+$/,'');
+  return (m[1]==='-' ? '-' : '') + whole + (part ? '.'+part : '');
+}
+async function readXlsx(buf,ask) {
+  const z=await unzip(buf), dom=async name=>{
+    if (!z[name]) return null;
+    const text=await z[name]();
+    if (/<!DOCTYPE/i.test(text)) brokenSheet();
+    const d=new DOMParser().parseFromString(text,'application/xml');
+    if (d.querySelector('parsererror')) brokenSheet();
+    return d;
+  };
   const all = (n, t) => [...n.getElementsByTagNameNS('*', t)];
   const wb = await dom('xl/workbook.xml'), rel = await dom('xl/_rels/workbook.xml.rels');
-  if (!wb) throw new Error('엑셀(xlsx) 파일이 아닙니다');
-  const rid = [...all(wb, 'sheet')[0].attributes].find(a => a.localName === 'id' && a.name !== 'sheetId')?.value;
-  const tgt = (rel && all(rel, 'Relationship').find(r => r.getAttribute('Id') === rid)?.getAttribute('Target')) || 'worksheets/sheet1.xml';
+  if (!wb) throw new Error('엑셀 파일을 읽지 못했습니다. 원본을 .xlsx로 저장한 뒤 다시 여세요');
+  const tab = all(wb,'sheet')[0];
+  if (!tab) brokenSheet();
+  const rid = [...tab.attributes].find(a => a.localName === 'id' && a.name !== 'sheetId')?.value;
+  let tgt = 'worksheets/sheet1.xml';
+  if (rid !== undefined) { // 연결이 없거나 둘이면 다른 시트를 대신 읽지 않는다
+    const links = rel ? all(rel, 'Relationship').filter(r => r.getAttribute('Id') === rid) : [];
+    tgt = links[0]?.getAttribute('Target');
+    if (links.length !== 1 || !tgt) brokenSheet();
+  }
   const sheet = await dom(tgt.startsWith('/') ? tgt.slice(1) : 'xl/' + tgt), ss = await dom('xl/sharedStrings.xml');
+  if (!sheet || sheet.documentElement.localName!=='worksheet') brokenSheet();
+  if (all(sheet,'c').some(c=>c.getAttribute('t')==='e')) throw Error('엑셀에 오류 값이 있어 읽지 않았습니다. 원본을 고친 뒤 다시 여세요');
+  const on = (node,name) => /^(1|true)$/i.test(node.getAttribute(name));
+  const zero = (node,name) => node.hasAttribute(name) && +node.getAttribute(name) === 0;
+  const warnings = [];
+  if (/^(very)?hidden$/i.test(tab.getAttribute('state'))) warnings.push('맨 앞에 있는 숨긴 시트를 읽습니다.');
+  const styles = await dom('xl/styles.xml'), dates = new Set();
+  if (styles) {
+    const custom = new Set(all(styles,'numFmt').filter(f => /[ymdhs]/i.test(
+      (f.getAttribute('formatCode') || '').replace(/"[^"]*"|\\.|\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi,'')
+    )).map(f=>f.getAttribute('numFmtId')));
+    const group=all(styles,'cellXfs')[0];
+    if (group) all(group,'xf').forEach((x,i)=>{
+      const id=x.getAttribute('numFmtId');
+      if (custom.has(id) || /^(1[4-9]|2[0-2]|2[7-9]|3[0-6]|4[5-7]|5[0-8])$/.test(id)) dates.add(i);
+    });
+  }
+  if (all(sheet,'c').some(c=>{
+    const type=c.getAttribute('t');
+    return type==='d' || ((!type || type==='n') && dates.has(+c.getAttribute('s')) && c.textContent.trim());
+  })) warnings.push('날짜 칸이 있습니다. 품번이 날짜나 숫자로 바뀌지 않았는지 확인하세요.');
+  if (all(sheet,'mergeCell').length) warnings.push('합친 셀은 첫 칸에만 값이 들어갑니다.');
+  // 엑셀은 너비가 0인 열과, 높이를 직접 0으로 정한 행도 숨긴다
+  if (all(sheet,'col').some(c => on(c,'hidden') || zero(c,'width')) || all(sheet,'row').some(r => on(r,'hidden') || on(r,'customHeight') && zero(r,'ht')))
+    warnings.push('숨긴 열이나 행도 함께 읽습니다.');
+  if (warnings.length && !ask?.(warnings.join('\n')+'\n원본을 확인했나요? 이대로 열까요?'))
+    throw Error('엑셀 원본을 확인한 뒤 다시 열어 주세요');
+  const formulas=all(sheet,'f');
+  if (formulas.length) {
+    for (const f of formulas) {
+      const cell=f.parentNode, cached=all(cell,'v')[0];
+      // 빈 문자열을 계산한 경우와 계산값이 비어 있는 숫자 칸을 구분한다.
+      if (!cached || (!cached.textContent.trim() && cell.getAttribute('t')!=='str'))
+        throw Error('수식 결과가 없습니다. 표를 읽지 않았으니 원본을 계산한 뒤 값만 붙여넣으세요');
+    }
+    const msg='수식의 마지막 계산값이 지금과 다를 수 있습니다. 품번과 수량을 확인했다면 저장된 값으로 열까요?';
+    if (!ask?.(msg)) throw Error('수식이 있어 읽지 않았습니다. 계산한 값만 붙여넣으세요');
+  }
   const txt = n => all(n, 't').filter(t => t.parentNode.localName !== 'rPh').map(t => t.textContent).join('');
   const strs = ss ? all(ss, 'si').map(txt) : [];
-  return all(sheet, 'row').map(r => {
-    const out = []; let c = -1;
+  const rows=all(sheet,'row');
+  if (rows.length>65536) tableTooLarge();
+  let count=0, expanded=0, lastRow=0;
+  return rows.map(r => {
+    const out = []; let c = -1, row = r.getAttribute('r');
+    if (row!==null && (!/^[1-9]\d*$/.test(row) || +row>1048576)) brokenSheet();
     for (const cell of all(r, 'c')) {
-      const ref = (cell.getAttribute('r') || '').match(/^[A-Z]+/);
-      c = ref ? [...ref[0]].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1 : c + 1;
-      const t = cell.getAttribute('t'), val = all(cell, 'v')[0]?.textContent ?? '';
-      out[c] = t === 's' ? strs[+val] ?? '' : t === 'inlineStr' ? txt(cell) : (!t || t === 'n') && /\de/i.test(val) ? String(+val) : val; // 긴 바코드가 8.8E+12처럼 저장된 경우
+      const address=cell.getAttribute('r'), at=address?.match(/^([A-Z]+)([1-9]\d*)$/);
+      if (address!==null) {
+        if (!at || +at[2]>1048576 || (row!==null && at[2]!==row)) brokenSheet();
+        row=at[2];
+      }
+      const ref=at?.[1];
+      c = ref ? [...ref].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1 : c + 1;
+      const t = cell.getAttribute('t'), values = all(cell,'v'), inline = all(cell,'is');
+      if (values.length>1 || inline.length>1 || (t==='inlineStr' ? values.length : inline.length)) brokenSheet();
+      const val = values[0]?.textContent ?? '';
+      if (!Number.isInteger(c) || c<0 || c>=16384) throw Error('엑셀 열 범위를 확인하세요');
+      if (Object.hasOwn(out,c)) brokenSheet();
+      if (t==='s' && (!/^\d+$/.test(val) || +val>=strs.length)) brokenSheet();
+      out[c] = t === 's' ? strs[+val] ?? '' : t === 'inlineStr' ? txt(cell) : (!t || t === 'n') && /e/i.test(val) ? expandNumber(val) : val;
+      if ((expanded+=out[c].length)>SHEET_LIMIT) tableTooLarge();
     }
+    const current=row===null ? lastRow+1 : +row;
+    if (current<=lastRow || current>1048576) brokenSheet();
+    lastRow=current;
+    if ((count+=out.length)>1000000) tableTooLarge();
     return Array.from(out, x => String(x ?? '').trim());
   });
 }
-function parseTable(text) { // 탭(시트에서 복사) 또는 쉼표(CSV)
+// 첫 기록의 따옴표 안에는 탭과 줄바꿈이 들어갈 수 있다.
+function tableSeparator(text) {
+  text=text.replace(/^(?:[ \t\ufeff]*[\r\n])+/, '');
+  let quote=false, start=true;
+  for (let i=text.charCodeAt(0)===0xfeff ? 1 : 0; i<text.length; i++) {
+    const c=text[i];
+    if (quote) {
+      if (c==='"') { if (text[i+1]==='"') i++; else quote=false; }
+    } else {
+      if (c==='\t') return '\t';
+      if (c==='\r'||c==='\n') break;
+      if (start && c==='"') quote=true;
+      start=c===',';
+    }
+  }
+  return ',';
+}
+function parseTable(text,separator) { // 탭(시트에서 복사) 또는 쉼표(CSV)
+  if (text.length>TABLE_LIMIT) tableTooLarge();
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw Error('보이지 않는 문자가 있어 표를 읽지 않았습니다. 원본에서 해당 문자를 지우세요');
   text = text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
-  const d = text.split('\n')[0].includes('\t') ? '\t' : ',';
-  const rows = [[]]; let cur = '', q = false;
+  const d=separator || tableSeparator(text);
+  const rows = [[]]; let count=0;
+  const field=()=>{ if (++count>1000000 || rows.at(-1).length>=16384 || rows.length>65536) tableTooLarge(); rows.at(-1).push(cur.trim()); };
+  let cur = '', q = false, closed = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else { q = false; closed = true; } } else cur += c; }
+    else if (closed && c !== d && c !== '\n') {
+      if (c !== ' ' && c !== '\t') throw Error('표에서 닫는 따옴표 뒤의 글자를 확인하세요');
+    }
     else if (c === '"' && cur === '') q = true;
-    else if (c === d) { rows.at(-1).push(cur.trim()); cur = ''; }
-    else if (c === '\n') { rows.at(-1).push(cur.trim()); cur = ''; rows.push([]); }
+    else if (c === d) { field(); cur = ''; closed = false; }
+    else if (c === '\n') { field(); cur = ''; closed = false; rows.push([]); }
     else cur += c;
   }
-  rows.at(-1).push(cur.trim());
+  if (q) throw Error('따옴표가 닫히지 않아 표를 읽지 않았습니다. 원본의 따옴표를 확인하세요');
+  if (cur || rows.at(-1).length) field();
   return rows.filter(r => r.some(Boolean));
 }
-async function readTableFile(file) {
+async function readTableFile(file,ask) {
+  if (file.size>TABLE_LIMIT) tableTooLarge();
   const buf = await file.arrayBuffer(), u = new Uint8Array(buf);
-  if (u[0] === 0x50 && u[1] === 0x4b) return (await readXlsx(buf)).filter(r => r.some(Boolean));
-  if (u[0] === 0xd0 && u[1] === 0xcf) throw new Error('옛 형식(.xls)입니다. 엑셀에서 .xlsx로 다시 저장해 주세요');
-  let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { t = new TextDecoder('euc-kr').decode(buf); }
-  const rows = parseTable(t);
+  // PK로 시작하는 품번과 압축 파일은 세 번째 바이트로 가른다
+  if (u[0] === 0x50 && u[1] === 0x4b && [3,5,7].includes(u[2])) return (await readXlsx(buf,ask)).filter(r => r.some(Boolean));
+  if (u[0] === 0xd0 && u[1] === 0xcf && u[2] === 0x11 && u[3] === 0xe0) throw new Error('옛 형식(.xls)입니다. 엑셀에서 .xlsx로 다시 저장해 주세요');
+  const le=u[0]===0xff && u[1]===0xfe, be=u[0]===0xfe && u[1]===0xff;
+  const decode=encoding=>new TextDecoder(encoding,{fatal:true}).decode(buf);
+  let t;
+  try {
+    if (le || be) t=decode(le ? 'utf-16le' : 'utf-16be');
+    else if (u[0]===0xef && u[1]===0xbb && u[2]===0xbf) t=decode('utf-8');
+    else {
+      try { t=decode('utf-8'); }
+      catch (e) { t=decode('euc-kr'); }
+    }
+  } catch (e) { throw Error('CSV 글자를 읽지 못했습니다. UTF-8로 다시 저장해 주세요'); }
+  const d=tableSeparator(t), rows=parseTable(t,d);
   // CSV에서 엑셀의 숫자 자동 변환을 막으려 감싼 글자만 푼다
-  if (t.includes('\t') || !t.startsWith('"')) return rows;
+  if (d==='\t' || !t.trimStart().startsWith('"')) return rows;
   return rows.map(row => row.map(value => {
     const match = /^="((?:[^"]|"")*)"$/.exec(value);
     return match ? match[1].replace(/""/g, '"') : value;

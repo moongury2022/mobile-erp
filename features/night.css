@@ -1,0 +1,24 @@
+/* 인쇄물과 카메라의 색은 유지한다. */
+@media screen and (prefers-color-scheme:dark){
+  :root{color-scheme:dark;--bg:#101823;--card:#1b2738;--ink:#f3f7fc;--sub:#c1cede;--line:#50637c;--pri:#9dc2ff;--ok:#72e1bb;--danger:#ffada7;--warn:#ffc39a}
+  header,nav .mid span,.btn.primary,.cam-row #cam-ok{color:white;background:#244fbf}
+  .btn.primary{border-color:#719cf4}
+  .btn.green{background:#126147;color:white;border-color:#61bc9e}
+  #navcnt{background:#b12634;color:white}
+  nav,.menu,.pickg,.box,.tblw,.chips button,.btn,.itembox,.quick button,.cand,.tags span,.col button,
+  .bar input,.bar select,.f input:not([type=checkbox]),.f select,.f textarea,.pick button,.qty button,.qty input,
+  .col input,.col select,#lock input{background:var(--card)}
+  input,select,textarea{color:var(--ink)}
+  input::placeholder,textarea::placeholder{color:var(--sub);opacity:1}
+  .cam-row.links button.on{color:#102d24}
+  .cam-row input{color:#111;background:white}
+  .cam-row input::placeholder{color:#49556a}
+  nav .mid span{border-color:var(--card)}
+  .day,.tblw th,.sh button,.seg:not(.dark),.col .ro-c,.col .ro-h,button.row:active{background:#2a3b50}
+  .warnbox,.itembox.none{background:#40271d;border-color:#ce8c69;color:#ffe5d0}
+  .chips button.on,.seg:not(.dark) button.on{background:#c3ddff;color:#0e2038}
+  body .langs-row select{background:#1b2738;color:#c3ddff}
+  .task,.badge{color:white}
+  button:disabled,.btn:disabled{background:#2b3646;color:#c2cad9;border-color:#8495ac}
+  .label{color-scheme:light}
+}
