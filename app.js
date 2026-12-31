@@ -555,11 +555,11 @@ async function delRef(id) { await idb('refs', 'readwrite', s => s.delete(id)); R
 function photoSheet(task, shot) {
   let vec = null, cands = null, err = '';
   const sh = openSheet('사진으로 품목 찾기', (b, sh) => {
-    const trained = new Set(REFS.map(r => r.itemId)).size;
+    const trained = new Set(REFS.map(r => r.itemId)).size, learn = $('#ph-learn', b)?.checked !== false; // 살펴보는 동안 끈 것을 지킨다
     const lv = (c, i) => { const gap = c.sim - (cands[i + 1]?.sim ?? 0); return i === 0 && c.sim > .8 && gap > .08 ? '매우 비슷함' : c.sim > .6 ? '비슷함' : '불확실'; };
     b.innerHTML = `<img class="shot" src="${shot.thumb}" alt="">
       ${err ? `<div class="warnbox">${esc(err)}</div>` : !cands ? empty('사진을 살펴보는 중…<br>처음 한 번은 인식 기능(약 18MB)을 내려받습니다') : cands.length ? `<p class="lbl" style="margin-bottom:8px">맞는 품목을 눌러 주세요 (사진을 등록한 ${trained}개 품목 중에서 찾음)</p>${cands[0].sim < .55 ? '<div class="warnbox">확실한 후보가 없습니다. 아래에 없으면 다른 품목 선택을 눌러 주세요.</div>' : ''}${cands.map((c, i) => `<button class="cand ${i ? '' : 'top'}" data-c="${c.itemId}"><img src="${c.thumb}" alt=""><span class="main"><b>${esc(I(c.itemId).name)}</b><small>${esc([I(c.itemId).code, I(c.itemId).spec].filter(Boolean).join(' · '))}</small></span><span class="amt"><small style="font-size:13px">${lv(c, i)}</small><small>${Math.round(Math.max(0, c.sim) * 100)}%</small></span></button>`).join('')}` : '<div class="warnbox">아직 사진을 등록한 품목이 없습니다. 아래에서 품목을 고르면 이 사진을 기억해 두고, 다음부터 후보로 보여 줍니다.</div>'}
-      <label class="chk"><input type="checkbox" id="ph-learn" checked>고른 품목의 사진으로 기억하기</label>
+      <label class="chk"><input type="checkbox" id="ph-learn" ${learn ? 'checked' : ''}>고른 품목의 사진으로 기억하기</label>
       <div class="btns"><button class="btn ${cands && !cands.length ? 'primary' : ''}" id="ph-other">🔎 다른 품목 선택</button><button class="btn" id="ph-none">품목 미확인으로 저장</button></div>`;
     const choose = async id => {
       const learn = $('#ph-learn', b).checked && vec; sh.close();
@@ -765,7 +765,8 @@ function entrySheet(d, confirmed) {
       itemId = x.id; sh.draw();
     }); };
     f('#e-lscan').onclick = async () => { const c = await scanOnce('LOT 찍기', x => { const r = resolveCode(S.items, x); return !r.item || !!r.lot; }); if (c) {
-      f('#e-lot').value = resolveCode(S.items, c).lot || c;
+      const r = resolveCode(S.items, c); // 품목이 없으면 바코드 전체가 LOT다(20261231/01)
+      f('#e-lot').value = (r.item || r.gs1 || sureCut(c)) && r.lot || lotOnly(c);
       f('#e-lot').dispatchEvent(new Event('input',{bubbles:true}));
     } };
     f('#e-photo').onclick = async () => { const [file] = await askFile('image/*', false, true); if (!file) return; try { blob = (await shotFromFile(file)).blob; } catch (e) { return toast('사진을 읽지 못했습니다. 다른 사진을 골라 주세요', 3000); } keep(); if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = URL.createObjectURL(blob); sh.draw(); };
@@ -1259,7 +1260,7 @@ function importSheet() {
   }, null, () => busy);
 }
 async function labelSheet() {
-  const q = UI.iq.trim().toLowerCase(), list = S.items.filter(i => i.code && (!q || [i.name, i.code, i.spec].join(' ').toLowerCase().includes(q))).sort(byName);
+  const list = foundItems().filter(i => i.code);
   if (!list.length) return toast('품번이 없어 라벨을 만들지 않았습니다. 품목에 품번을 넣으세요');
   toast('QR 라벨을 만드는 중…', 6000);
   try {
@@ -1305,11 +1306,9 @@ function lockScreen() {
     try {
       if (r.ok) {
         S = storedState(JSON.parse(await Lock.read()));
-        if (localStorage.getItem(KEY)) await Lock.finish();
-        else {
-          try { await Lock.protectOld(); }
-          catch(e) { if (!dead) alertUI('옛 앱 자료를 잠그지 못해 그대로 보일 수 있습니다. 저장 공간을 비우고 앱을 다시 여세요.'); }
-        }
+        const rest = localStorage.getItem(KEY); // 잠그다 만 자료
+        try { await (rest ? Lock.finish() : Lock.protectOld()); }
+        catch(e) { if (!dead) alertUI((rest ? '사진을 모두 잠그지 못했습니다.' : '옛 앱 자료를 잠그지 못해 그대로 보일 수 있습니다.') + ' 저장 공간을 비우고 앱을 다시 여세요.'); }
         if (dead) return stopWindow();
         el.hidden = true; el.innerHTML = ''; await Promise.all([loadRefs(),startPacks()]); return render();
       }
@@ -1332,8 +1331,10 @@ function lockSheet(next) {
     const old = async () => { const r = await Lock.tryPin(v(0)); if (!r.ok) toast(pinErr(r), 3000); return r.ok; };
     $('#k-ok', b).onclick = e => busy(e.target, async () => {
       const w = pinWeak(v(1)); if (w) return toast(w, 3000); if (v(1) !== v(2)) return toast('두 PIN이 달라 바꾸지 않았습니다. 같은 숫자를 두 번 입력하세요.');
-      if (on) { if (!await old()) return; await Lock.change(v(0), v(1)); } else { toast('암호화하는 중…', 9000); await Lock.enable(v(1), JSON.stringify(S)); save(); }
-      sh.close(); render(); toast(on ? 'PIN을 바꿨습니다' : '잠금을 켰습니다'); if (next) next();
+      let all = true;
+      if (on) { if (!await old()) return; await Lock.change(v(0), v(1)); } else { toast('암호화하는 중…', 9000); all = await Lock.enable(v(1), JSON.stringify(S)); save(); }
+      sh.close(); render(); if (!all) return alertUI('잠금을 켰지만 사진을 모두 잠그지 못했습니다. 저장 공간을 비우고 앱을 다시 여세요.');
+      toast(on ? 'PIN을 바꿨습니다' : '잠금을 켰습니다'); if (next) next();
     });
     if (!on) return;
     $('#k-now', b).onclick = lockNow;
@@ -1427,8 +1428,12 @@ function recRow(r) {
   const it = itemAtSend(r), is = r.status === 'new' ? issues(r).all : [];
   return `<button class="row" data-act="rec" data-id="${r.id}"><span class="badge c-${r.task}">${TASKS[r.task].l}</span><span class="main"><b>${esc(it ? it.name : r.raw || '품목 미확인')}</b><small>${esc([validCapture(r.ts) ? hm(r.ts) : '', VIA[r.via] + (r.photo ? '📷' : ''), r.lot && 'LOT ' + r.lot, headText({ ...r.h, date: '' }, r.task)].filter(Boolean).join(' · '))}</small>${is.length ? `<small class="w">⚠ ${esc(is.join(', '))}</small>` : ''}</span><span class="amt">${qf(r.qty)}${num(r.bad) ? `<small>불량 ${qf(r.bad)}</small>` : ''}<small class="st-${r.status}">${ST[r.status]}</small></span></button>`;
 }
+function foundItems() {
+  const q = UI.iq.trim().normalize().toLowerCase().split(/\s+/).filter(Boolean);
+  return S.items.filter(i => { const t = [i.name, i.code, i.spec, ...(i.barcodes || [])].join(' ').normalize().toLowerCase(); return q.every(w => t.includes(w)); }).sort(byName);
+}
 function itemRows() {
-  const q = UI.iq.trim().normalize().toLowerCase().split(/\s+/).filter(Boolean), l = S.items.filter(i => { const t = [i.name, i.code, i.spec, ...(i.barcodes || [])].join(' ').normalize().toLowerCase(); return q.every(w => t.includes(w)); }).sort(byName), nr = {};
+  const l = foundItems(), nr = {};
   REFS.forEach(r => nr[r.itemId] = (nr[r.itemId] || 0) + 1);
   return (l.slice(0, 200).map(i => `<button class="row" data-act="item" data-id="${i.id}"><span class="main"><b>${esc(i.name)}${hook('itemNote',i.id)}</b><small>${esc([i.code, i.spec, i.lot && 'LOT 관리'].filter(Boolean).join(' · '))}</small></span><span class="amt"><small>바코드 ${(i.barcodes || []).length}</small><small class="${nr[i.id] ? 'st-done' : ''}">사진 ${nr[i.id] || 0}</small></span></button>`).join('') || empty(S.items.length ? '검색 결과가 없습니다' : '등록된 품목이 없습니다')) + (l.length > 200 ? empty(`${l.length}개 중 200개만 보입니다. 검색해서 찾아 주세요`) : '');
 }
@@ -1466,7 +1471,7 @@ async function cachedFiles(cacheName, files) {
   }
   return n === files.length ? '파일 확인됨' : n + '/' + files.length + '개 확인';
 }
-const BUILD = 'dff24b99';
+const BUILD = '83bccf42';
 const packs = new Map(), pref = 'mcap-packs';
 const chosen = async () => await idb('packs','readonly',s=>s.get(1)) || [];
 function unload(id) {

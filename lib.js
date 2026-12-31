@@ -31,7 +31,7 @@ function parseGS1(code) {
     while (s) {
       const ai = Object.keys(AI_FIXED).find(a => s.startsWith(a));
       if (ai) { read(ai, s.slice(2, 2 + AI_FIXED[ai])); s = s.slice(2 + AI_FIXED[ai]).replace(/^\u001d/, ''); continue; }
-      const va = AI_VAR.find(a => s.startsWith(a)); if (!va) break;
+      const va = AI_VAR.find(a => s.startsWith(a)); if (!va) { mismatch ||= amount == null; break; } // 모르는 항목 뒤에 수량이 남아 있을 수 있다
       const e = s.indexOf('\u001d'); read(va, s.slice(va.length, e < 0 ? undefined : e)); s = e < 0 ? '' : s.slice(e + 1);
     }
   }
@@ -39,7 +39,10 @@ function parseGS1(code) {
   const gtin = o['01'] || o['02']; if (!gtin || !/^\d{14}$/.test(gtin) || !gtinOk(gtin)) return null;
   return { gtin, lot: o['10'] || '', qty: mismatch ? 0 : (amount || 0), needsQty: mismatch };
 }
-const codeTokens = s => String(s).split(/[|;,\t\r\n^~\/\s\u001d]+/).filter(Boolean);
+// 라벨 한 장은 구분자 하나로 칸을 나눈다. 칸 안의 /나 빈칸까지 자르면 A100/R을 A100으로, LOT의 뒷자리를 수량으로 읽는다
+const sureCut = s => /[|;\t\r\n^\u001d]/.test(s);
+const codeTokens = s => String(s).split(sureCut(s) ? /[|;,\t\r\n^\u001d]+/ : /[\s,]/.test(s) ? /[\s,]+/ : /[~\/]+/).map(x => x.replace(/^[\s~\/]+|[\s~\/]+$/g, '')).filter(Boolean);
+const lotOnly = s => s.replace(/^lot(\s*no)?\.?[\s:=#]+/i, '').trim();
 function itemMatches(items, k) {
   const n = normCode(k); if (!n) return [];
   const exact = items.filter(i => normCode(i.code) === n || i.barcodes?.some(b => normCode(b) === n));
@@ -67,18 +70,20 @@ function resolveCode(items, raw) {
   }
   const t = codeTokens(code); out.tokens = t;
   if (t.length < 2) return out;
-  const matches = t.map(x => itemMatches(items, x));
-  if (new Set(matches.flat()).size > 1) return { ...out, ambiguous:true };
+  const matches = t.map(x => itemMatches(items, x)), whole = normCode(code);
+  // 자른 조각보다 긴 품번이 라벨에 그대로 있으면(A100/R/L5/20) 어디까지가 품번인지 사람이 고른다
+  const longer = items.some(i => [i.code, ...(i.barcodes || [])].some(c => whole.includes(c = normCode(c)) && codeTokens(c).length > 1 && !t.some(x => normCode(x) === c)));
+  if (longer || new Set(matches.flat()).size > 1) return { ...out, ambiguous:true };
   const i = matches.findIndex(list => list.length);
   out.key = t[i < 0 ? 0 : i];
   if (i >= 0) out.item = matches[i][0];
   const rest = t.filter((_, n) => n !== (i < 0 ? 0 : i));
-  const q = rest.findIndex(x => /^(0|[1-9]\d{0,5})(\.\d+)?$/.test(x));
-  if (q >= 0) out.qty = +rest.splice(q, 1)[0];
-  if ((q >= 0 && !out.qty) || rest.some(x => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(x))) {
+  const q = rest.findIndex(x => /^(0|[1-9]\d{0,5})(\.\d+)?(\s+\D+)?$/.test(x)); // 20, 20 EA
+  if (q >= 0) out.qty = parseFloat(rest.splice(q, 1)[0]);
+  if ((q < 0 ? !sureCut(code) : !out.qty) || rest.some(x => (q < 0 ? x.split(/[\s~\/]+/) : [x]).some(y => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(y)))) {
     out.qty = 0; out.needsQty = true;
   }
-  if (rest.length) out.lot = rest[0].replace(/^lot(no)?[:=#]/i, '');
+  if (rest.length) out.lot = lotOnly(rest[0]);
   return out;
 }
 
@@ -208,14 +213,16 @@ async function readXlsx(buf,ask) {
   const zero = (node,name) => node.hasAttribute(name) && +node.getAttribute(name) === 0;
   const warnings = [];
   if (/^(very)?hidden$/i.test(tab.getAttribute('state'))) warnings.push('맨 앞에 있는 숨긴 시트를 읽습니다.');
-  const styles = await dom('xl/styles.xml'), dates = new Set();
+  const styles = await dom('xl/styles.xml'), dates = new Set(), zeros = new Map(); // zeros: 00000 서식. 512가 00512로 보인다
   if (styles) {
     const custom = new Set(all(styles,'numFmt').filter(f => /[ymdhs]/i.test(
       (f.getAttribute('formatCode') || '').replace(/"[^"]*"|\\.|\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi,'')
     )).map(f=>f.getAttribute('numFmtId')));
+    const digits = new Map(all(styles,'numFmt').filter(f => /^00+$/.test(f.getAttribute('formatCode'))).map(f => [f.getAttribute('numFmtId'), f.getAttribute('formatCode').length]));
     const group=all(styles,'cellXfs')[0];
     if (group) all(group,'xf').forEach((x,i)=>{
       const id=x.getAttribute('numFmtId');
+      if (digits.has(id)) zeros.set(i, digits.get(id));
       if (custom.has(id) || /^(1[4-9]|2[0-2]|2[7-9]|3[0-6]|4[5-7]|5[0-8])$/.test(id)) dates.add(i);
     });
   }
@@ -263,6 +270,7 @@ async function readXlsx(buf,ask) {
       if (Object.hasOwn(out,c)) brokenSheet();
       if (t==='s' && (!/^\d+$/.test(val) || +val>=strs.length)) brokenSheet();
       out[c] = t === 's' ? strs[+val] ?? '' : t === 'inlineStr' ? txt(cell) : (!t || t === 'n') && /e/i.test(val) ? expandNumber(val) : val;
+      if ((!t || t === 'n') && /^\d+$/.test(out[c])) out[c] = out[c].padStart(zeros.get(+cell.getAttribute('s')) || 0, '0');
       if ((expanded+=out[c].length)>SHEET_LIMIT) tableTooLarge();
     }
     const current=row===null ? lastRow+1 : +row;

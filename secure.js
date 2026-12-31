@@ -73,8 +73,12 @@ const Lock = {
   use: async raw => { Lock.key = await SUB.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']); raw.fill(0); },
   async enable(pin, json) { // 암호화한 사본을 먼저 만들고 마지막에 원본을 지운다. 원본이 남아 있으면 덜 끝난 것이다(finish)
     const raw = rnd(32), m = await Lock.wrap(pin, raw); await Lock.use(raw);
-    try { await Lock.write(json); localStorage.setItem(LOCK, JSON.stringify(m)); await Lock.finish(); }
-    catch (e) { await convertStores(null); localStorage.removeItem(LOCK); localStorage.removeItem(KEYE); Lock.key = null; throw e; }
+    try { await Lock.write(json); localStorage.setItem(LOCK, JSON.stringify(m)); await Lock.finish(); return true; }
+    catch (e) {
+      // 이미 잠근 사진을 되돌리지 못하면 열쇠를 버리지 않는다. 그 열쇠로만 읽을 수 있다. 앱을 다시 열 때 마저 잠근다
+      if (Lock.on()) try { await convertStores(null); } catch (x) { return false; }
+      localStorage.removeItem(LOCK); localStorage.removeItem(KEYE); Lock.key = null; throw e;
+    }
   },
   async protectOld() {
     const old=localStorage.getItem(OLD_STORE), key=Lock.key;
@@ -140,8 +144,8 @@ const openBlob = async o => o && o.ct ? new Blob([await Lock.open(o)], { type: o
 const packRef = async (r, key = Lock.key) => key ? { id: r.id, ...await Lock.seal(enc8(JSON.stringify({ i: r.itemId, t: r.thumb, v: toB64(r.vec) })), key) } : r;
 const openRef = async o => { if (!o.ct) return o; const d = JSON.parse(dec8(await Lock.open(o))); return { id: o.id, itemId: d.i, thumb: d.t, vec: new Float32Array(unB64(d.v).buffer) }; };
 async function convertStores(key) { // key: 암호화, null: 되돌리기. 중간에 멈춰도 섞인 채로 읽을 수 있다
-  for (const id of await idb('photos', 'readonly', s => s.getAllKeys())) { const p = await packBlob(await openBlob(await idb('photos', 'readonly', s => s.get(id))), key); await idb('photos', 'readwrite', s => s.put(p, id)); }
-  for (const o of await idb('refs', 'readonly', s => s.getAll())) { const p = await packRef(await openRef(o), key); await idb('refs', 'readwrite', s => s.put(p)); }
+  for (const id of await idb('photos', 'readonly', s => s.getAllKeys())) { const o = await idb('photos', 'readonly', s => s.get(id)); if (!!o?.ct === !!key) continue; const p = await packBlob(await openBlob(o), key); await idb('photos', 'readwrite', s => s.put(p, id)); }
+  for (const o of await idb('refs', 'readonly', s => s.getAll())) { if (!!o.ct === !!key) continue; const p = await packRef(await openRef(o), key); await idb('refs', 'readwrite', s => s.put(p)); }
 }
 
 // ---------- 백업 파일 암호화 ----------
