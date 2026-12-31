@@ -132,7 +132,7 @@ export default api=>{
           d.zones.map((x,i)=>'<button class="row" data-zone="'+i+'"><span class="main"><b>'+esc(zoneName(x))+'</b><small>'+
             (x.main===S.did?'담당':'확인 전용')+' · '+(x.sent?'처리 완료':x.closed?'끝냄':'세는 중')+'</small></span><span class="amt">'+total(x)+' / '+x.rows.length+'</span></button>').join('')+'</div>':'')+
           (!d||all||replacing?'<h3>'+(all?'새 실사':replacing?'실사표 교체':'실사표 받기')+'</h3>'+field('date','실사일','type="date" value="'+today()+'"')+
-          field('limit','다시 셀 차이 기준','inputmode="decimal" value="5"')+note('엑셀 첫 시트 · '+titles.join(', '))+
+          field('limit','다시 셀 차이 기준','inputmode="decimal" value="5"')+note('엑셀 제목 줄 · '+titles.join(', '))+
           note('전산수량이 없으면 빈칸으로 둡니다. 한 구역을 따로 셀 때만 확인기기를 적으세요.')+
           bar(button('load','엑셀 열기','primary')):'')+
           (d&&!all?note('저장한 구역은 다음 날에도 이어서 셀 수 있습니다.')+
@@ -143,7 +143,7 @@ export default api=>{
           const date=get('date').value,limit=qty(get('limit').value);
           const [file]=await askFile('.xlsx,.csv,.tsv');
           if(!file||!live())return;
-          const data=workbook(await readTableFile(file),date,limit);
+          const data=workbook(await readTableFile(file,undefined,pickTab),date,limit);
           if(!live())return;
           const remain=d?.zones.filter(x=>!x.sent).reduce((n,x)=>n+total(x),0)||0;
           if(replacing&&!confirm('아직 마치지 않은 '+remain+'줄의 입력과 기존 실사표를 지우고 교체할까요?\n이미 만든 보내기 대기는 남습니다.'))return;

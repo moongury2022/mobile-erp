@@ -185,7 +185,7 @@ function expandNumber(value) {
   const part=('0'.repeat(Math.max(0,-at))+digits.slice(Math.max(0,at))).replace(/0+$/,'');
   return (m[1]==='-' ? '-' : '') + whole + (part ? '.'+part : '');
 }
-async function readXlsx(buf,ask) {
+async function readXlsx(buf,ask,pick) { // pick: 시트 이름들을 받아 고른 순서를 돌려준다
   const z=await unzip(buf), dom=async name=>{
     if (!z[name]) return null;
     const text=await z[name]();
@@ -197,8 +197,13 @@ async function readXlsx(buf,ask) {
   const all = (n, t) => [...n.getElementsByTagNameNS('*', t)];
   const wb = await dom('xl/workbook.xml'), rel = await dom('xl/_rels/workbook.xml.rels');
   if (!wb) throw new Error('엑셀 파일을 읽지 못했습니다. 원본을 .xlsx로 저장한 뒤 다시 여세요');
-  const tab = all(wb,'sheet')[0];
+  const tabs = all(wb,'sheet'), shown = tabs.filter(t => !/^(very)?hidden$/i.test(t.getAttribute('state')));
+  let tab = shown[0] || tabs[0];
   if (!tab) brokenSheet();
+  if (pick && shown.length > 1) {
+    tab = shown[await pick(shown.map(t => t.getAttribute('name') || ''))];
+    if (!tab) throw Error('시트를 고르지 않아 읽지 않았습니다');
+  }
   const rid = [...tab.attributes].find(a => a.localName === 'id' && a.name !== 'sheetId')?.value;
   let tgt = 'worksheets/sheet1.xml';
   if (rid !== undefined) { // 연결이 없거나 둘이면 다른 시트를 대신 읽지 않는다
@@ -320,11 +325,11 @@ function parseTable(text,separator) { // 탭(시트에서 복사) 또는 쉼표(
   if (cur || rows.at(-1).length) field();
   return rows.filter(r => r.some(Boolean));
 }
-async function readTableFile(file,ask) {
+async function readTableFile(file,ask,pick) {
   if (file.size>TABLE_LIMIT) tableTooLarge();
   const buf = await file.arrayBuffer(), u = new Uint8Array(buf);
   // PK로 시작하는 품번과 압축 파일은 세 번째 바이트로 가른다
-  if (u[0] === 0x50 && u[1] === 0x4b && [3,5,7].includes(u[2])) return (await readXlsx(buf,ask)).filter(r => r.some(Boolean));
+  if (u[0] === 0x50 && u[1] === 0x4b && [3,5,7].includes(u[2])) return (await readXlsx(buf,ask,pick)).filter(r => r.some(Boolean));
   if (u[0] === 0xd0 && u[1] === 0xcf && u[2] === 0x11 && u[3] === 0xe0) throw new Error('옛 형식(.xls)입니다. 엑셀에서 .xlsx로 다시 저장해 주세요');
   const le=u[0]===0xff && u[1]===0xfe, be=u[0]===0xfe && u[1]===0xff;
   const decode=encoding=>new TextDecoder(encoding,{fatal:true}).decode(buf);

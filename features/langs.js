@@ -118,6 +118,7 @@ ERP 입력 미리 보기|ERP에 넣을 표|ERP preview|Xem trước bảng ERP|E
 묶음 되돌리기|묶음 풀기|Undo batch|Hủy gói|撤销批次|समूह खोल्नुहोस्|ยกเลิกชุด|Batalkan paket
 ERP 입력 완료|ERP에 다 넣었어요|ERP entry complete|Đã nhập ERP|ERP录入完成|ERP दर्ता सकियो|ลง ERP ครบแล้ว|Input ERP selesai
 ERP 완료|ERP 완료|Entered|Đã nhập|已录入|दर्ता पूरा|ลงแล้ว|Sudah masuk
+지난 묶음 더 보기|지난 묶음 {n}개 더 보기|Show {n} older batches|Xem thêm {n} gói cũ|再显示{n}个旧批次|पुराना {n} समूह थप हेर्नुहोस्|ดูชุดเก่าอีก {n} ชุด|Lihat {n} paket lama lagi
 완료 전 묶음|ERP에 넣을 묶음|Awaiting ERP entry|Chờ nhập ERP|待录入ERP|ERP मा राख्न बाँकी|รอลง ERP|Menunggu input ERP
 완료|완료|Done|Xong|完成|सकियो|เสร็จ|Selesai
 완료 표시 취소|완료 표시 지우기|Undo completion|Hủy đánh dấu xong|撤销完成|पूरा चिन्ह हटाउनुहोस्|เลิกทำเครื่องหมายเสร็จ|Batalkan status selesai
@@ -146,6 +147,9 @@ ERP 품목 가져오기|ERP 품목 가져오기|Import ERP items|Nhập hàng t�
 쓰는 사람 (자료마다 함께 기록됨)|내 이름 (자료마다 기록)|Your name (saved on each record)|Tên bạn (lưu cùng mỗi mục)|使用者（每条记录都会保存）|नाम (हरेक रेकर्डमा)|ชื่อผู้ใช้ (เก็บในทุกรายการ)|Nama Anda (di setiap catatan)
 기기 번호|기기 번호|Device ID|Mã thiết bị|设备编号|उपकरण नं.|รหัสอุปกรณ์|ID perangkat
 · 여러 명이 써도 번호가 겹치지 않도록 이 기기에서 만든 모든 번호 앞에 붙습니다.|· 번호가 겹치지 않도록 맨 앞에 붙어요.|· Prefix for unique record numbers.|· Thêm vào đầu để tránh trùng mã.|· 用作编号前缀，避免重复。|· नम्बर नदोहोरियोस् भनेर अगाडि राखिन्छ।|· ใช้นำหน้าเลขรายการเพื่อไม่ให้ซ้ำ|· Awalan agar nomor tidak ganda.
+잠금을 켰지만 사진을 모두 잠그지 못했습니다. 저장 공간을 비우고 앱을 다시 여세요.|잠금은 켰지만 사진을 다 잠그지 못했어요. 저장할 곳을 비우고 앱을 다시 여세요.|Lock is on, but some photos are not locked. Free up storage and reopen the app.|Đã bật khóa nhưng một số ảnh chưa được khóa. Hãy giải phóng bộ nhớ rồi mở lại ứng dụng.|已开启应用锁，但有照片尚未加密。请清理存储空间后重新打开应用。|लक सक्रिय भयो, तर केही फोटो लक भएनन्। भण्डारण खाली गरी एप फेरि खोल्नुहोस्।|เปิดล็อกแล้ว แต่ยังล็อกรูปไม่ครบ ล้างพื้นที่เก็บข้อมูลแล้วเปิดแอปใหม่|Kunci aktif, tetapi sebagian foto belum terkunci. Kosongkan penyimpanan lalu buka lagi aplikasi.
+사진을 모두 잠그지 못했습니다. 저장 공간을 비우고 앱을 다시 여세요.|사진을 다 잠그지 못했어요. 저장할 곳을 비우고 앱을 다시 여세요.|Some photos are not locked. Free up storage and reopen the app.|Một số ảnh chưa được khóa. Hãy giải phóng bộ nhớ rồi mở lại ứng dụng.|有照片尚未加密。请清理存储空间后重新打开应用。|केही फोटो लक भएनन्। भण्डारण खाली गरी एप फेरि खोल्नुहोस्।|ยังล็อกรูปไม่ครบ ล้างพื้นที่เก็บข้อมูลแล้วเปิดแอปใหม่|Sebagian foto belum terkunci. Kosongkan penyimpanan lalu buka lagi aplikasi.
+옛 앱 자료를 잠그지 못해 그대로 보일 수 있습니다. 저장 공간을 비우고 앱을 다시 여세요.|예전 앱 자료를 잠그지 못해 남이 볼 수 있어요. 저장할 곳을 비우고 앱을 다시 여세요.|Data from the old app is not locked and may be visible. Free up storage and reopen the app.|Dữ liệu của ứng dụng cũ chưa được khóa nên người khác có thể xem. Hãy giải phóng bộ nhớ rồi mở lại ứng dụng.|旧版应用的数据尚未加密，可能被他人看到。请清理存储空间后重新打开应用。|पुरानो एपको डाटा लक भएन, अरूले देख्न सक्छन्। भण्डारण खाली गरी एप फेरि खोल्नुहोस्।|ข้อมูลแอปเก่ายังไม่ถูกล็อก คนอื่นอาจเห็นได้ ล้างพื้นที่เก็บข้อมูลแล้วเปิดแอปใหม่|Data aplikasi lama belum terkunci dan mungkin terlihat. Kosongkan penyimpanan lalu buka lagi aplikasi.
 앱 잠금 (PIN)|앱 잠금 (PIN)|App lock (PIN)|Khóa ứng dụng (PIN)|应用锁（PIN）|एप लक (PIN)|ล็อกแอป (PIN)|Kunci aplikasi (PIN)
 켜짐|켬|On|Bật|已开启|चालू|เปิด|Aktif
 꺼짐|끔|Off|Tắt|已关闭|बन्द|ปิด|Nonaktif
@@ -180,6 +184,20 @@ QR 라벨|QR 라벨|QR labels|Nhãn QR|二维码标签|QR लेबल|ป้า
 방금 찍은 바코드는 저장되지 않았습니다. 조건을 확인하고 다시 찍으세요.|넣지 않았습니다. 조건을 보고 다시 찍으세요.|Scan not added. Check the conditions and scan again.|Chưa thêm lần quét này. Kiểm tra điều kiện rồi quét lại.|本次扫描未添加。请核对条件后重新扫描。|स्क्यान थपिएन। सर्तहरू जाँचेर फेरि स्क्यान गर्नुहोस्।|ไม่ได้เพิ่มรายการ ตรวจสอบเงื่อนไขแล้วสแกนอีกครั้ง|Hasil pemindaian belum ditambahkan. Periksa ketentuan dan pindai lagi.
 정리 확인|ERP 입력 완료로 표시한 {n}건과 첨부 사진을 이 기기에서 지울까요?|Remove the {n} records marked as entered in ERP and their photos from this device?|Xóa {n} bản ghi đã đánh dấu nhập xong vào ERP và ảnh đính kèm khỏi thiết bị này?|从本机删除标为已录入ERP的{n}条记录及其附图吗？|ERP मा राखिएको भनी चिन्ह लगाएका {n} वटा विवरण र संलग्न फोटो यस यन्त्रबाट मेट्ने हो?|ลบ {n} รายการที่ทำเครื่องหมายว่าลง ERP แล้วพร้อมรูปที่แนบออกจากเครื่องนี้หรือไม่|Hapus {n} catatan yang ditandai sudah masuk ERP beserta foto terlampir dari perangkat ini?
 품목 삭제 확인|‘{v}’ 품목과 연결한 바코드, 사진을 모두 지울까요?|Delete “{v}” along with its barcode links and photos?|Xóa “{v}” cùng các liên kết mã vạch và ảnh?|删除“{v}”及其关联的条码和照片吗？|“{v}” र यससँग जोडिएका बारकोड र फोटो मेट्ने हो?|ลบ “{v}” พร้อมบาร์โค้ดที่เชื่อมไว้และรูปภาพหรือไม่|Hapus “{v}” beserta tautan kode batang dan fotonya?
+아직 안 내보냄|아직 안 내보냄|Not sent out yet|Chưa gửi đi|尚未发出|अझै पठाइएको छैन|ยังไม่ได้ส่งออก|Belum dikirim keluar
+내보냄|내보냄|Sent out|Đã gửi đi|已发出|पठाइयो|ส่งออกแล้ว|Dikirim keluar
+하루 넘은 자료|찍은 지 하루가 넘었는데 내보내지 않은 자료 {n}건|{n} records over 24 hours old not sent out|{n} mục quá 24 giờ chưa gửi đi|{n}条记录超过24小时未发出|२४ घण्टा नाघेका {n} रेकर्ड पठाइएका छैनन्|ข้อมูลเกิน 24 ชั่วโมงยังไม่ได้ส่งออก {n} รายการ|{n} catatan lebih dari 24 jam belum dikirim keluar
+결과를 더 받을 수 없는 묶음|결과를 더 받을 수 없는 묶음|No more results for this batch|Gói này không nhận thêm kết quả|此批次无法再接收结果|यो समूहको थप नतिजा आउँदैन|ชุดนี้รับผลเพิ่มไม่ได้แล้ว|Paket ini tidak menerima hasil lagi
+ERP 비고에서 아래 전송번호를 하나씩 찾아보세요. ERP에 있는 것만 표시하세요. 표시한 것은 완료로 남습니다.|ERP 비고에서 아래 번호를 하나씩 찾아보고, 있는 것만 표시하세요. 표시한 것은 완료로 남아요.|Look up each number below in the ERP remarks. Tick only those found in ERP. Ticked ones stay completed.|Tìm từng số dưới đây trong ghi chú ERP. Chỉ đánh dấu số có trong ERP. Số đã đánh dấu được coi là xong.|请在ERP备注中逐个查找以下编号，只勾选ERP中已有的。勾选的视为已完成。|तलका नम्बर ERP को टिप्पणीमा एक-एक गरी खोज्नुहोस्। ERP मा भेटिएकामा मात्र चिन्ह लगाउनुहोस्। चिन्ह लगाएका पूरा मानिन्छन्।|ค้นหาเลขด้านล่างทีละเลขในหมายเหตุ ERP ทำเครื่องหมายเฉพาะเลขที่มีใน ERP เลขที่ทำเครื่องหมายถือว่าเสร็จแล้ว|Cari tiap nomor di bawah pada catatan ERP. Centang hanya yang ada di ERP. Yang dicentang dianggap selesai.
+나머지 자료를 대기로 옮기기|나머지를 대기로 옮기기|Move the rest to pending|Chuyển phần còn lại về chờ|将其余记录移回待处理|बाँकी रेकर्ड पर्खाइमा सार्नुहोस्|ย้ายที่เหลือกลับไปรอส่ง|Pindahkan sisanya ke antrean
+갇힌 묶음 확인|ERP 비고에서 번호를 찾아보았나요? 표시하지 않은 번호 {n}개의 자료를 대기로 옮겨요. ERP에 이미 있으면 두 번 들어가니 취소하세요.|Did you look up the numbers in the ERP remarks? Records of the {n} unticked numbers return to pending. If already in ERP, cancel to avoid duplicates.|Bạn đã tìm các số trong ghi chú ERP chưa? Dữ liệu của {n} số chưa đánh dấu sẽ về chờ. Nếu đã có trong ERP, hãy bấm hủy để tránh nhập trùng.|已在ERP备注中查找过这些编号吗？未勾选的{n}个编号的记录将移回待处理。若ERP中已有，请取消以免重复。|ERP को टिप्पणीमा नम्बर खोज्नुभयो? चिन्ह नलगाएका {n} नम्बरका रेकर्ड बाँकीमा फर्किन्छन्। ERP मा पहिले नै भए दोहोरिन नदिन रद्द गर्नुहोस्।|ค้นหาเลขในหมายเหตุ ERP แล้วหรือยัง ข้อมูลของ {n} เลขที่ไม่ได้ทำเครื่องหมายจะกลับไปรอส่ง ถ้ามีใน ERP แล้วให้กดยกเลิกเพื่อไม่ให้ซ้ำ|Sudah mencari nomor di catatan ERP? Catatan dari {n} nomor yang tidak dicentang kembali ke antrean. Jika sudah ada di ERP, pilih batal agar tidak ganda.
+모두 ERP에 있는 것으로 하고 이 묶음을 끝낼까요?|모두 ERP에 있는 것으로 하고 이 묶음을 끝낼까요?|Treat all as already in ERP and close this batch?|Coi như tất cả đã có trong ERP và kết thúc gói này?|全部视为已在ERP中并结束此批次吗？|सबै ERP मा छन् भनी यो समूह टुङ्ग्याउने?|ถือว่ามีใน ERP ครบแล้วและปิดชุดนี้ไหม|Anggap semua sudah ada di ERP dan tutup paket ini?
+벌써 옮겼거나 자료가 서로 달라 옮기지 않았습니다. 모은 자료를 확인하세요|벌써 옮겼거나 자료가 서로 달라 옮기지 않았어요. 모은 자료를 확인하세요|Not moved: already moved or records do not match. Check your records.|Không chuyển: đã chuyển hoặc dữ liệu không khớp. Hãy kiểm tra dữ liệu.|未移动：已移动过或记录不一致。请检查记录。|सारिएन: पहिले नै सारिएको वा रेकर्ड मिलेन। रेकर्ड जाँच्नुहोस्।|ไม่ได้ย้าย: ย้ายแล้วหรือข้อมูลไม่ตรงกัน ตรวจสอบรายการ|Tidak dipindahkan: sudah dipindahkan atau tidak cocok. Periksa catatan.
+대기 상태로 되돌렸습니다|다시 대기로 옮겼어요|Returned to pending|Đã đưa về chờ|已恢复为待处理|बाँकीमा फर्काइयो|คืนไปรอส่งแล้ว|Dikembalikan ke antrean
+ERP에 없는 품번|ERP에 없는 품번|Item code not in ERP|Mã hàng không có trong ERP|ERP中没有该物料编号|ERP मा नभएको वस्तु कोड|ไม่มีรหัสสินค้านี้ใน ERP|Kode barang tidak ada di ERP
+거래처나 창고가 다름|거래처나 창고가 달라요|Wrong partner or warehouse|Sai đối tác hoặc kho|往来单位或仓库不符|साझेदार वा गोदाम मिलेन|คู่ค้าหรือคลังไม่ตรง|Mitra atau gudang tidak cocok
+수량이나 LOT가 이상함|수량이나 LOT가 이상해요|Check the quantity or LOT|Số lượng hoặc LOT bất thường|数量或LOT异常|परिमाण वा LOT मिलेन|จำนวนหรือ LOT ผิดปกติ|Jumlah atau LOT tidak wajar
+빠진 칸이 있음|빠진 칸이 있어요|Some fields are missing|Thiếu ô dữ liệu|有漏填项|केही कोठा खाली छन्|มีช่องที่ยังไม่ได้กรอก|Ada kolom yang kosong
 `.trim().split('\n').map(line=>{
   const [key,...values]=line.split('|');
   return [key,values];
@@ -190,13 +208,13 @@ const targets=[
   '#title','#sub','#view .task small','#view [data-act=lock]>span','#nav button','#cam-title','#cam-msg','#cam-mode button','#cam-search','#cam-file','#cam-plus','#cam-ok','#toast',
   '#view>h3','#view .task b','#view .pickg b','#view .pickg small','#view .card small','#view .card b span',
   '#view [data-act=start]:not(.task)','#view [data-act=group]','#view .more-t>summary','#view .more-t>summary>b',
-  '#view .missb','#view .badge','#view [data-act=mk] .main>*','#view .amt small','#view [data-act=rs]','#view [data-act=rt]',
+  '#view .missb','#view .out','#view .badge','#view [data-act=mk] .main>*','#view .amt small','#view [data-act=rs]','#view [data-act=rt]',
   '#view .menu>button[data-act]:not([data-act=extra])','#view .empty','#view>.box>p','#view>.box>p>b',
   '#view>.box>label','#view>.box>.lbl','#view .btns>.btn[data-act]','#view>.note',
   '.sheet:has(#h-ok,#e-qty,#b-go,#x-un,#b-l,#b-map) .sh h2',
   '.sheet :is(.body,.sheet-scroll)>.f','.sheet :is(.body,.sheet-scroll)>.f>b','.sheet :is(.body,.sheet-scroll)>.lbl','.sheet :is(.body,.sheet-scroll)>.note','.sheet :is(.body,.sheet-scroll)>.chk',
   '.sheet:has(#e-qty) details>summary','.sheet:has(#e-qty) details .f','.sheet :is(.body,.sheet-scroll)>h3','.sheet :is(.body,.sheet-scroll)>.empty','.sheet :is(.body,.sheet-scroll)>.warnbox',
-  '.sheet :is(.body,.sheet-scroll)>.btns>.btn[id]','.sheet .btns>[data-act=relay]','.sheet [data-d="0"]','.sheet [data-nm]','#e-item.none b'
+  '.sheet :is(.body,.sheet-scroll)>.btns>.btn[id]','.sheet .box>p','.sheet .btns>[data-act=relay]','.sheet [data-d="0"]','.sheet [data-nm]','#e-item.none b'
 ].join(',');
 const attributes=['aria-label','placeholder'];
 const attrTargets='button[aria-label],input[placeholder]';
@@ -226,12 +244,16 @@ export default api=>{
     if((m=text.match(/^(\S+) (\d{6}-B?\d+)$/))&&words.has(m[1]))return translate(m[1])+' '+m[2];
     if((m=text.match(/^(\d+)건 확인하고 보내기$/)))return translate('확인하고 보내기')+' ('+m[1]+')';
     if((m=text.match(/^(\d+)건 묶음 만들기 \(보내기 전\)$/)))return translate('묶음 만들기')+' ('+m[1]+')';
+    if((m=text.match(/^지난 묶음 (\d+)개 더 보기$/)))return translate('지난 묶음 더 보기').replace('{n}',m[1]);
+    if((m=text.match(/^내보냄 ([\d :-]+)$/)))return translate('내보냄')+' '+m[1];
+    if((m=text.match(/^⚠ 하루 넘게 내보내지 않은 자료 (\d+)건 ›$/)))return '⚠ '+translate('하루 넘은 자료').replace('{n}',m[1])+' ›';
     if((m=text.match(/^대기 (\d+)$/)))return translate('대기')+' '+m[1];
     if((m=text.match(/^⚠ 품목을 확인하지 못한 자료 (\d+)건 ›$/)))return '⚠ '+translate('품목 미확인')+' '+m[1]+' ›';
     if(/^⚠ 저장 공간이 거의 찼습니다/.test(text))return '⚠ '+translate('저장 공간 참')+' ›';
     if((m=text.match(/^불량 ([\d,.]+)$/)))return translate('불량 수량')+' '+m[1];
     if((m=text.match(/^(\d+)줄을 ERP에 모두 저장한 경우에만 확인을 누르세요\. 이 묶음을 완료로 표시할까요\?$/)))return translate('ERP 확인').replace('{n}',m[1]);
     if(text==='확인을 누르면 묶음이 풀리고 자료가 대기로 돌아갑니다.\nERP에 이미 입력했다면 두 번 들어갈 수 있으니 취소하세요.')return translate('묶음 취소 확인');
+    if((m=text.match(/^ERP 비고에서 전송번호를 찾아보았나요\?\n표시하지 않은 전송번호 (\d+)개의 자료를 대기로 옮깁니다\. /)))return translate('갇힌 묶음 확인').replace('{n}',m[1]);
     if((m=text.match(/^ERP에 '(.+)'[(]으[)]로 똑같이 등록되어 있나요\?$/s)))return translate('거래처 확인').replace('{v}',()=>m[1]);
     if((m=text.match(/^(.+)\n그래도 계속할까요\?$/s)))return m[1]+'\n'+translate('그래도 계속할까요?');
 

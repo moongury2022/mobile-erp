@@ -207,7 +207,7 @@ export default api=>{
           const current=()=>api.active()&&id===readId&&sh.el.classList.contains('open');
           const [f]=await askFile('.xlsx,.csv,.txt,.tsv');
           if(!f||!current())return;
-          try{const table=await readTableFile(f,msg=>current()&&confirm(msg));if(current())accept(table);}
+          try{const table=await readTableFile(f,msg=>current()&&confirm(msg),pickTab);if(current())accept(table);}
           catch(e){if(current())$('#o-error',b).textContent=e.message||'파일을 읽지 못해 가져오지 않았습니다. 지시서 원본을 확인하세요.';}
         });
         return;

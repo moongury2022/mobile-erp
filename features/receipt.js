@@ -58,7 +58,7 @@ export default api => {
     if (!nos.length || nos.length !== rs.length || new Set(rs.map(r=>r.no)).size !== rs.length || rs.some(r=>r.status !== 'sent' || S.recs.some(a=>a.no===r.no+'-R'))) throw new Error('원본과 수집번호를 대조하세요');
     if (!confirm('중계 PC에서 원본 입력을 막았습니다. 실패한 자료만 대기로 옮길까요?')) return false;
     // 재시도는 같은 정정 번호로 중복 방지
-    const extra = rs.map(r=>({...r, h:{...r.h}, id:uid(), no:r.no+'-R', batch:undefined, status:'new', photo:false}));
+    const extra = resend(rs);
     const results = [...b.results]; results[i] = {...x, corrected:true};
     await storeResult(b, results, extra);
     return true;
