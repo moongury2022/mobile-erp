@@ -21,7 +21,8 @@ $slips=[RelaySlips]::new()
 $marks=[RelayJournal]::new()
 # Id 보고 있는 전표, Doc 그 전표의 내용, Working 이 창에서 넣고 있는 전표, Ask 되묻는 중인 일
 $me=@{Job=$null;Queue=[Collections.ArrayList]::new();Id='';Doc=$null;Shown='';Working='';Ask='';Copied=@{};Clip=0
-    Look=$null;Every=2;Next=[datetime]::MinValue;Manual=$false;Asked=0;Got=0;Steady=@{};Refused=@{};Regs=@{};Away=$false;Sign='';Rebind=$false;Leave=$false;Failure=''}
+    Look=$null;Every=2;Next=[datetime]::MinValue;Manual=$false;Asked=0;Got=0;Steady=@{};Refused=@{};Regs=@{};Away=$false;Sign='';Rebind=$false;Leave=$false;Failure=''
+    Stuck=@{receive=[Collections.Generic.HashSet[string]]::new();open=[Collections.Generic.HashSet[string]]::new()};Why=@()}
 # 이 PC에 남기는 설정: 받을 폴더, 벌써 받은 파일, 업무마다 붙일 열 순서
 $kept=@{folder='';watch=$false;files=@{};columns=@{}}
 
@@ -65,7 +66,13 @@ function Start-Work($job){
     $ui.Busy.IsIndeterminate=!$job.Silent -or $job.Action -eq 'receive'
 }
 function Complete-Work($job,$result){
-    if(!$job.Silent -or !$result.Ok -or $result.Message -match '^(받음|복구)'){Write-Notice $result.Message}
+    # 스스로 되풀이하는 일이 같은 까닭으로 막히면 한 번만 알리고, 막힌 동안은 위쪽에 남겨 둔다.
+    $told=$false
+    if($job.Silent -and $me.Stuck.ContainsKey($job.Action)){
+        if($result.Ok){$me.Stuck[$job.Action].Clear()}
+        elseif(!$result.Rows){$told=!$me.Stuck[$job.Action].Add($result.Message)}
+    }
+    if(!$job.Silent -or (!$result.Ok -and !$told) -or $result.Message -match '^(받음|복구)'){Write-Notice $result.Message}
     switch($job.Action){
         'setup' {if($result.Ok){Save-Kept;Add-Work open -Silent}}
         'open' {
@@ -84,6 +91,7 @@ function Complete-Work($job,$result){
         }
         'receive' {
             if($result.Message -match '^(받음|복구)'){$me.Got++}
+            elseif(!$result.Ok -and $me.Why -cnotcontains $result.Message){$me.Why+=$result.Message}
             switch($result.Rows){
                 'kept' {$kept.files[$job.Value]=$job.Code}
                 'refused' {$me.Refused[$job.Value]=$job.Code}
@@ -97,8 +105,9 @@ function Complete-Work($job,$result){
                 }
             }
             if(!@($me.Queue|Where-Object {$_.Action -eq 'receive'}).Count){
-                if($me.Asked){Write-Notice "파일 $($me.Asked)개를 보고 $($me.Got)개를 새로 받았습니다."}
+                if($me.Asked){Write-Notice ((@("파일 $($me.Asked)개를 보고 $($me.Got)개를 새로 받았습니다.")+@($me.Why|Select-Object -First 3)) -join "`n")}
                 $me.Asked=0
+                $me.Why=@()
                 Save-Kept
                 Add-Work open -Silent
             }
@@ -197,6 +206,7 @@ function Read-Look {
         $me.Got=0
         if(!$new){Write-Notice '새로 받을 파일이 없습니다.'}
     }
+    if(!$new){$me.Stuck.receive.Clear()}
     Show-Summary
 }
 
@@ -208,7 +218,7 @@ function Show-Summary {
         $look=$slips.Count(0)-$slips.Count('ready')-$slips.Count('doing')
         if($look){"확인할 전표 ${look}개"}
         if($me.Refused.Count){"받지 않은 파일 $($me.Refused.Count)개"}
-        if($left){"받는 중 (${left}개 남음)"}elseif($me.Away){'폴더를 열 수 없음'}elseif($kept.watch -and $kept.folder){'폴더 지켜보는 중'}else{'폴더를 지켜보지 않음'}
+        if($left){"받는 중 (${left}개 남음)"}elseif($me.Away){'폴더를 열 수 없음'}elseif($me.Stuck.open.Count){'목록을 읽지 못하는 중'}elseif($me.Stuck.receive.Count){'파일을 받지 못하는 중'}elseif($kept.watch -and $kept.folder){'폴더 지켜보는 중'}else{'폴더를 지켜보지 않음'}
     ) -join '  ·  '
 }
 function Show-List {
