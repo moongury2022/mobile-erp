@@ -227,10 +227,23 @@ function Write-Received([string]$batch, [string]$text) {
 }
 $safe = { param($s) $t = ([string]$s) -replace '[\p{C}<>&"]', ''; $t.Substring(0, [Math]::Min(40, $t.Length)) }
 
+# 넣기 시작한 전표는 마지막 기록이 사람이 ERP에서 확인한 "없음"일 때만 휴대폰에서 고치게 한다.
+function Test-NotEntered([string]$dir, [string]$id) {
+  $rank = @{ before = 1; after = 2; absent = 3; done = 4 }; $last = $null; $top = 0
+  foreach ($f in Get-ChildItem -LiteralPath $dir -File -Filter "$id.*.mark" -Force) {
+    if ($f.Name -cnotmatch '\A[A-Z0-9-]+(\.[0-9]{1,6})?\.(before|after|absent|done)\.mark\z') { return $false }
+    $order = 10 * [int]("0" + "$($Matches[1])".TrimStart('.')) + $rank[$Matches[2]]
+    if ($order -gt $top) { $top = $order; $last = $f }
+  }
+  if (-not $last) { return $true }
+  try { $m = $utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($last.FullName), $null, 'CurrentUser')) | ConvertFrom-Json } catch { return $false }
+  $m.id -ceq $id -and $m.phase -ceq 'absent' -and $m.PSObject.Properties['actor'] -and $m.actor
+}
 function Export-Result([string]$argPath) {
   if ($argPath -cmatch '\A[A-Z0-9-]{5,40}\z') {
     $argPath = Join-Path $env:LOCALAPPDATA "FieldRelayAuto\$argPath.result.dat"
   }
+  if (-not (Test-Path -LiteralPath $argPath -PathType Leaf)) { throw '처리한 결과가 없습니다. 중계 PC 창이나 자동입력에서 이 묶음의 전표를 먼저 처리하세요' }
   $path = (Resolve-Path -LiteralPath $argPath).ProviderPath
   if ([IO.Path]::GetFileName($path) -cnotmatch '\A([A-Z0-9-]{5,40})\.result\.dat\z') { throw '묶음번호 또는 결과 파일 이름을 확인하세요' }
   $batch = $Matches[1]
@@ -245,7 +258,8 @@ function Export-Result([string]$argPath) {
     $o = $utf8.GetString($raw) | ConvertFrom-Json
     if ($o.format -cne 'field-result' -or $o.version -ne 1 -or $o.batch -cne $batch -or $o.results -isnot [array] -or !$o.results.Count) { throw '결과 자료 형식이 다릅니다' }
     $seen = @{}
-    $reason = @('화면 전환 또는 사용자 중지','화면 값과 합계를 확인하세요','화면 응답 시간 초과','검색 결과를 확인하세요','입력 중지. 설정과 자료를 확인하세요')
+    $reason = @('화면 전환 또는 사용자 중지','화면 값과 합계를 확인하세요','화면 응답 시간 초과','검색 결과를 확인하세요','입력 중지. 설정과 자료를 확인하세요',
+      'ERP에 없는 품번','거래처나 창고가 다름','수량이나 LOT가 이상함','빠진 칸이 있음') # 뒤의 넷은 중계 PC 창에서 사람이 고른다
     $pending = @()
     $results = @(foreach ($r in $o.results) {
       $id = $r.docId
@@ -266,7 +280,7 @@ function Export-Result([string]$argPath) {
         if ($r.message -ceq '수집번호가 겹치는지 확인하세요') { $msg = '수집번호가 겹치는지 확인하세요' }
         $file = Join-Path $dir "$id.retired.dat"
         # 저장 흔적이 있거나 원인을 모르면 정정 번호를 발급하지 않는다
-        if ($dir -eq (Join-Path $env:LOCALAPPDATA 'FieldRelayAuto') -and ($reason -ccontains $msg -or $r.message -ceq '정정 대상. 원본 재입력 금지') -and !(Get-ChildItem -LiteralPath $dir -File -Filter "$id.*.mark" -Force)) {
+        if ($dir -eq (Join-Path $env:LOCALAPPDATA 'FieldRelayAuto') -and ($reason -ccontains $msg -or $r.message -ceq '정정 대상. 원본 재입력 금지') -and (Test-NotEntered $dir $id)) {
           $sources = @(foreach ($row in $docs[0].sources) { foreach ($source in $row) { [string]$source } })
           if (!$sources.Count -or @($sources | Where-Object { $_ -cnotmatch '\A[A-Z0-9-]{1,78}\z' }).Count) { throw '수집번호 형식 확인이 필요합니다' }
           if (Test-Path -LiteralPath $file) {

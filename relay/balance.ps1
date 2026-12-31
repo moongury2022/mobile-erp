@@ -11,15 +11,15 @@ function Read-Marks($folder) {
     $lockPath=Join-Path $folder 'run.lock'
     if (!(Test-Path -LiteralPath $lockPath)) {throw '자동입력 잠금 파일이 없습니다'}
     $handle=[IO.File]::Open($lockPath,'Open','Read','None')
-    $ranks=@{before=1;after=2;absent=3;done=4}
-    foreach ($file in Get-ChildItem -LiteralPath $folder -File -Force -Filter '*.mark') {
+    $ranks=@{before=1;after=2;absent=3;done=4;retired=5}
+    foreach ($file in Get-ChildItem -LiteralPath $folder -File -Force | Where-Object {$_.Name -like '*.mark' -or $_.Name -like '*.retired.dat'}) {
       if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) {throw '연결 파일'}
       $raw=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($file.FullName),$null,'CurrentUser')
       $m=$utf8.GetString($raw) | ConvertFrom-Json
       $round=if ($m.PSObject.Properties['round']) {[int]$m.round} else {0}
       $suffix=if ($round) {".$round"} else {''}
       if (!$ranks[$m.phase] -or $round -lt 0 -or $m.id -cnotmatch '\A[A-Z0-9-]{5,40}-[1-9][0-9]*\z' -or
-          $file.Name -cne "$($m.id)$suffix.$($m.phase).mark" -or $m.sources -isnot [array] -or !$m.sources.Count) {throw '전표 기록 확인'}
+          $file.Name -cne $(if ($m.phase -ceq 'retired') {"$($m.id).retired.dat"} else {"$($m.id)$suffix.$($m.phase).mark"}) -or $m.sources -isnot [array] -or !$m.sources.Count) {throw '전표 기록 확인'}
       if (!$m.PSObject.Properties['round']) { $m | Add-Member NoteProperty round 0 }
       $seen=@{}
       foreach ($n in $m.sources) {
@@ -34,7 +34,8 @@ function Read-Marks($folder) {
       }
       $old=$marks[$m.id]
       if ($old -and ($m.sources -join ',') -cne ($old.sources -join ',')) {throw '전표 수집번호 충돌'}
-      if (!$old -or $round -gt $old.round -or ($round -eq $old.round -and $ranks[$m.phase] -gt $ranks[$old.phase])) {
+      if ($old -and $old.phase -ceq 'retired') {continue}
+      if (!$old -or $m.phase -ceq 'retired' -or $round -gt $old.round -or ($round -eq $old.round -and $ranks[$m.phase] -gt $ranks[$old.phase])) {
         $marks[$m.id]=$m
       }
     }
@@ -167,6 +168,7 @@ function New-Balance {
       elseif ($l.expected -cne $l.batch) { '휴대폰과 수신 묶음 다름' }
       elseif ($l.erp -and $l.record.PSObject.Properties['reply'] -and $l.record.reply -and $l.record.reply -cne 'done') { '전표 확인, 휴대폰 결과 미반영' }
       elseif ($l.erp) { '일치' }
+      elseif ($marks[$l.doc] -and $marks[$l.doc].phase -ceq 'retired') { '휴대폰에서 고치도록 돌려줌' }
       elseif ($marks[$l.doc]) { '저장 여부와 전표 확인' }
       elseif ($l.record.status -eq 'done') { '휴대폰 완료, 전표 미확인' }
       else { '받음 · ERP 전표 확인 필요' }
